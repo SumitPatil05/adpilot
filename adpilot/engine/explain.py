@@ -28,6 +28,24 @@ def template(d: Decision) -> str:
     elif d.action == "set_placement_top":
         direction = "Raising" if d.proposed_value > d.current_value else "Lowering"
         change = f"from {d.current_value}% to {d.proposed_value}%"
+    elif d.action == "create_keyword":
+        v = d.proposed_value
+        return (f"Adding {label} as an exact keyword at ₹{v['bid']:,.2f}: it {d.trigger}."
+                + (f" Goal: {d.goal}." if d.goal else "")
+                + (f" Expected effect: {d.expected_effect}." if d.expected_effect else ""))
+    elif d.action == "create_negative":
+        if d.trigger.startswith("so "):
+            head = f"Adding {label} as a negative exact keyword {d.trigger}."
+        elif d.trigger.startswith("matched"):
+            head = f"Adding {label} as a negative exact keyword: {d.trigger}."
+        else:
+            head = f"Adding {label} as a negative exact keyword: it {d.trigger}."
+        return head + (
+            f" Expected effect: {d.expected_effect}." if d.expected_effect else "")
+    elif d.action == "set_state":
+        direction, change = ("Pausing" if d.proposed_value == "PAUSED" else "Enabling"), ""
+        return f"{direction} {label}: {d.trigger}." + (
+            f" Expected effect: {d.expected_effect}." if d.expected_effect else "")
     elif d.action == "set_daypart_schedule":
         direction, change = "Updating", "(lower bids in weak hours, higher in strong ones)"
     else:

@@ -262,6 +262,20 @@ bid_recommendations = Table(  # Amazon's suggested bid range per keyword/target
     Column("fetched_at", DateTime, nullable=False),
 )
 
+rules = Table(  # custom if-this-then-that rules, alongside the AI
+    "rules", metadata,
+    Column("id", BigInteger, primary_key=True, autoincrement=True),
+    Column("profile_id", BigInteger),  # null = every account
+    Column("name", String, nullable=False),
+    Column("scope", String, nullable=False),  # keyword | campaign | search_term
+    Column("window_days", Integer, nullable=False, default=14),
+    Column("conditions", JSONT, nullable=False),  # [{"metric","op","value"}]
+    Column("action", JSONT, nullable=False),  # {"type": ..., "value": ...}
+    Column("campaign_filter", String),  # substring of campaign name, optional
+    Column("enabled", Boolean, nullable=False, default=True),
+    Column("created_at", DateTime, server_default=func.now()),
+)
+
 decisions = Table(  # every decision the engine makes, including "why I didn't act"
     "decisions", metadata,
     Column("id", BigInteger, primary_key=True, autoincrement=True),

@@ -10,10 +10,11 @@ from adpilot.engine import decisions as DS
 from adpilot.engine.explain import template
 from adpilot.engine.goals import load_account_policies
 from adpilot.engine.optimise import OPTIMISERS, Context
+from adpilot.engine.targeting import TARGETING
 
 
 def run_engine(db: Engine, now: datetime, global_limits: HardLimits | None = None,
-               modules=OPTIMISERS) -> list[DS.Decision]:
+               modules=OPTIMISERS + TARGETING) -> list[DS.Decision]:
     out: list[DS.Decision] = []
     for policy in load_account_policies(db, global_limits).values():
         if policy.limits.kill_switch:

@@ -8,6 +8,7 @@ Every optimiser:
 """
 from __future__ import annotations
 
+import math
 from datetime import date, datetime, timedelta
 
 import numpy as np
@@ -94,7 +95,7 @@ def optimise_bids(ctx: Context) -> list[Decision]:
             continue
         if t is None:
             continue
-        rec_low = float(r.low) if r.low is not None and r.low == r.low else None
+        rec_low = float(r.low) if r.low is not None and not pd.isna(r.low) else None
         aov = (camp_aov.loc[r.campaign_id, "sales"] / camp_aov.loc[r.campaign_id, "orders"]
                if r.campaign_id in camp_aov.index and camp_aov.loc[r.campaign_id, "orders"]
                else None)
@@ -260,7 +261,7 @@ def optimise_budgets(ctx: Context) -> list[Decision]:
                     f"({lim.daily_spend_ceiling_pct:.0%} of budget) and no campaign has "
                     f"unused budget to move."), evidence={"capped_days_7": int(r.capped)}))
             continue
-        new = round(r.budget + give, 0)
+        new = float(math.floor(r.budget + give))
         ev = {"capped_days_7": int(r.capped), "utilisation_7": round(r.util, 3),
               "acos_14": round(r.acos14, 4), "target_acos": round(t, 4),
               "spend_today": round(r.so_far, 2),
@@ -280,7 +281,7 @@ def optimise_budgets(ctx: Context) -> list[Decision]:
             out.append(Decision(
                 profile_id=ctx.p.profile_id, module="budget", entity_type="campaign",
                 entity_id=dcid, campaign_id=dcid, action="set_budget", current_value=dr.budget,
-                proposed_value=round(dr.budget - take, 0),
+                proposed_value=float(math.ceil(dr.budget - take)),
                 trigger=(f"used only {dr.util:.0%} of its budget over 7 days; moving "
                          f"{_inr(take)} to {ctx.campaign_name(cid)}"),
                 evidence={"utilisation_7": round(dr.util, 3), "max_day_spend_7":

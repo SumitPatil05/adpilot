@@ -7,6 +7,7 @@ thin or a limit stops them.
 """
 from __future__ import annotations
 
+import math
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
 
@@ -38,11 +39,24 @@ class Decision:
     label: str | None = None  # human name of the entity (keyword text, campaign name)
 
     def row(self, now: datetime) -> dict:
-        d = asdict(self)
+        d = _clean(asdict(self))
         label = d.pop("label")
         if label:
             d["evidence"] = {**d["evidence"], "label": label}
         return {**d, "created_at": now, "updated_at": now}
+
+
+def _clean(v):
+    """JSON-safe: NaN and infinities become None, numpy numbers become Python numbers."""
+    if isinstance(v, dict):
+        return {k: _clean(x) for k, x in v.items()}
+    if isinstance(v, (list, tuple)):
+        return [_clean(x) for x in v]
+    if hasattr(v, "item") and not isinstance(v, (str, bytes)):
+        v = v.item()
+    if isinstance(v, float) and (math.isnan(v) or math.isinf(v)):
+        return None
+    return v
 
 
 def save(engine: Engine, decisions: list[Decision], now: datetime) -> int:

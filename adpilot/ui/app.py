@@ -224,7 +224,7 @@ def main():
         acos_chart(daily)
 
     tabs = st.tabs(["Brands", "Campaigns", "Products", "Placements", "Search terms",
-                    "Goals and limits", "Cost sheet"])
+                    "Goals and limits", "Decisions", "Rules", "Cost sheet"])
     ts_acc = A.total_sales_by_account(tot)
     with tabs[0]:
         acc = M.summarise(camp, ["profile_id", "account"], total_sales=ts_acc)
@@ -270,6 +270,10 @@ def main():
     with tabs[5]:
         goals_tab(eng, pids)
     with tabs[6]:
+        decisions_tab(eng, pids)
+    with tabs[7]:
+        rules_tab(eng, pids, accts)
+    with tabs[8]:
         cost_sheet(eng, pids, accts)
 
 
@@ -301,6 +305,77 @@ def goals_tab(eng, pids):
             G.set_kill_switch(eng, pid, on)
             st.rerun()
         st.divider()
+
+
+def decisions_tab(eng, pids):
+    t = S.decisions
+    with eng.connect() as cx:
+        rows = cx.execute(select(t.c.created_at, t.c.profile_id, t.c.module, t.c.status,
+                                 t.c.explanation, t.c.confidence).where(
+            t.c.profile_id.in_(pids), t.c.status.in_(["proposed", "skipped", "executed",
+                                                      "blocked", "reverted"])).order_by(
+            t.c.created_at.desc()).limit(500)).fetchall()
+    if not rows:
+        st.info("No decisions yet. The engine runs every cycle.")
+        return
+    df = pd.DataFrame(rows, columns=["When", "profile_id", "Module", "Status", "Explanation",
+                                     "Confidence"])
+    names = A.accounts(eng).set_index("profile_id")["name"]
+    df.insert(1, "Brand", df.pop("profile_id").map(names))
+    show = st.radio("Show", ["proposed", "skipped", "all"], horizontal=True,
+                    format_func=lambda x: {"proposed": "Actions", "skipped":
+                                           "Why AdPilot didn't act", "all": "All"}[x])
+    if show != "all":
+        df = df[df["Status"] == show]
+    st.dataframe(df, hide_index=True, width="stretch", column_config={
+        "Explanation": st.column_config.TextColumn(width="large"),
+        "Confidence": st.column_config.ProgressColumn(min_value=0, max_value=1, format="%.2f")})
+
+
+def rules_tab(eng, pids, accts):
+    from adpilot.engine.targeting import ACTIONS, METRICS, OPS, save_rule
+    with eng.connect() as cx:
+        rules = cx.execute(select(S.rules)).fetchall()
+    if rules:
+        st.dataframe(pd.DataFrame([{
+            "Rule": r.name, "Brand": "All" if r.profile_id is None else
+            accts.set_index("profile_id")["name"].get(r.profile_id), "Applies to": r.scope,
+            "When": " and ".join(f"{c['metric']} {c['op']} {c['value']}" for c in r.conditions),
+            "Then": f"{r.action['type']} {r.action.get('value', '')}".strip(),
+            "Window": f"{r.window_days} days", "On": r.enabled} for r in rules]),
+            hide_index=True, width="stretch")
+    with st.form("new-rule"):
+        st.write("New rule: AdPilot checks it every cycle, inside the brand's hard limits.")
+        c1, c2, c3 = st.columns(3)
+        name = c1.text_input("Name", "Pause keywords that never convert")
+        scope = c2.selectbox("Applies to", list(ACTIONS))
+        window = c3.number_input("Look back (days)", 1, 60, 14)
+        c4, c5, c6 = st.columns(3)
+        metric = c4.selectbox("If", sorted(METRICS), index=sorted(METRICS).index("spend"))
+        op = c5.selectbox("is", list(OPS), index=1)
+        value = c6.number_input("value (fractions for ACoS, CTR, CVR)", value=500.0)
+        c7, c8, c9 = st.columns(3)
+        metric2 = c7.selectbox("and", ["(none)", *sorted(METRICS)],
+                               index=1 + sorted(METRICS).index("orders"))
+        op2 = c8.selectbox("is ", list(OPS), index=2)
+        value2 = c9.number_input("value ", value=1.0)
+        a1, a2, a3 = st.columns(3)
+        action = a1.selectbox("Then", sorted(ACTIONS[scope]))
+        amount = a2.number_input("by % (bid_pct, budget_pct)", value=-20.0)
+        brand = a3.selectbox("Brand", ["All brands", *accts["name"].tolist()])
+        if st.form_submit_button("Save rule"):
+            conds = [{"metric": metric, "op": op, "value": value}]
+            if metric2 != "(none)":
+                conds.append({"metric": metric2, "op": op2, "value": value2})
+            pid = None if brand == "All brands" else int(
+                accts.loc[accts["name"] == brand, "profile_id"].iloc[0])
+            try:
+                save_rule(eng, {"profile_id": pid, "name": name, "scope": scope,
+                                "window_days": int(window), "conditions": conds,
+                                "action": {"type": action, "value": amount}})
+                st.success("Rule saved.")
+            except ValueError as e:
+                st.error(str(e))
 
 
 def cost_sheet(eng, pids, accts):

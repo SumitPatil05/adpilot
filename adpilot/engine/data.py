@@ -178,3 +178,26 @@ def account_ad_share(engine: Engine, profile_id: int, today: date, days: int = 1
     if not total or not ad:
         return None
     return float(ad) / float(total)
+
+
+def search_term_window(engine: Engine, profile_id: int, today: date,
+                       days: int = 30) -> pd.DataFrame:
+    """Per search term and the keyword/target that matched it, lag-corrected."""
+    t = S.fact_search_term_daily
+    df = _df(engine, select(t).where(and_(
+        t.c.profile_id == profile_id, t.c.date >= today - timedelta(days=days),
+        t.c.date < today)))
+    if not len(df):
+        return pd.DataFrame(columns=["search_term", "campaign_id", "ad_group_id", "target_id",
+                                     "clicks", "spend", "orders", "sales", "impressions"])
+    df = _lag_correct(df)
+    return df.groupby(["search_term", "campaign_id", "ad_group_id", "target_id"],
+                      as_index=False).agg(
+        impressions=("impressions", "sum"), clicks=("clicks", "sum"), spend=("cost", "sum"),
+        orders=("orders", "sum"), sales=("sales", "sum"))
+
+
+def entities_of(engine: Engine, profile_id: int, entity_type: str) -> pd.DataFrame:
+    df = _df(engine, select(S.entities).where(and_(
+        S.entities.c.profile_id == profile_id, S.entities.c.entity_type == entity_type)))
+    return df
