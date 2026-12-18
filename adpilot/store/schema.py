@@ -1,0 +1,226 @@
+"""Postgres schema: everything AdPilot pulls is stored here, forever.
+
+Amazon keeps report data for only 95 days, so multi-year history exists only
+because AdPilot keeps every pull. Tables fall into four groups:
+
+* accounts and entity state (current state plus a snapshot row on every change),
+* performance facts (daily from Reporting v3, hourly from Marketing Stream),
+* seller data from the Selling Partner API (total sales, inventory),
+* pipeline bookkeeping (pull runs, health alerts, processed stream messages).
+"""
+from __future__ import annotations
+
+from sqlalchemy import (
+    JSON,
+    BigInteger,
+    Boolean,
+    Column,
+    Date,
+    DateTime,
+    Float,
+    Integer,
+    MetaData,
+    Numeric,
+    String,
+    Table,
+    Text,
+    UniqueConstraint,
+    create_engine,
+    func,
+)
+from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.engine import Engine
+
+metadata = MetaData()
+JSONT = JSON().with_variant(JSONB(), "postgresql")
+MONEY = Numeric(14, 2)
+
+
+def _measures():
+    return [Column("impressions", BigInteger, nullable=False, default=0),
+            Column("clicks", BigInteger, nullable=False, default=0),
+            Column("cost", MONEY, nullable=False, default=0),
+            Column("orders", Integer, nullable=False, default=0),
+            Column("units", Integer, nullable=False, default=0),
+            Column("sales", MONEY, nullable=False, default=0)]
+
+
+accounts = Table(
+    "accounts", metadata,
+    Column("profile_id", BigInteger, primary_key=True),
+    Column("name", String, nullable=False),
+    Column("seller_id", String),
+    Column("marketplace_id", String),
+    Column("currency", String(3)),
+    Column("timezone", String),
+    Column("sp_refresh_token_ref", String),  # reference to a secret; mock token in mock mode
+    Column("active", Boolean, nullable=False, default=True),
+    Column("created_at", DateTime, server_default=func.now()),
+)
+
+entities = Table(
+    "entities", metadata,
+    Column("profile_id", BigInteger, nullable=False),
+    Column("entity_type", String, nullable=False),  # campaign, adGroup, keyword, target, ...
+    Column("entity_id", String, nullable=False),
+    Column("campaign_id", String),
+    Column("ad_group_id", String),
+    Column("name", String),  # campaign/ad group name, keyword text or target expression
+    Column("state", String),
+    Column("bid", Float),
+    Column("budget", Float),
+    Column("data", JSONT, nullable=False),
+    Column("synced_at", DateTime, nullable=False),
+    UniqueConstraint("entity_type", "entity_id", name="uq_entities"),
+)
+
+entity_snapshots = Table(
+    "entity_snapshots", metadata,
+    Column("id", BigInteger, primary_key=True, autoincrement=True),
+    Column("profile_id", BigInteger, nullable=False),
+    Column("entity_type", String, nullable=False),
+    Column("entity_id", String, nullable=False, index=True),
+    Column("data", JSONT, nullable=False),
+    Column("observed_at", DateTime, nullable=False),  # account-local time of the sync
+)
+
+fact_target_daily = Table(
+    "fact_target_daily", metadata,
+    Column("profile_id", BigInteger, primary_key=True),
+    Column("date", Date, primary_key=True),
+    Column("target_id", String, primary_key=True),
+    Column("campaign_id", String, nullable=False, index=True),
+    Column("ad_group_id", String),
+    Column("target_kind", String),  # KEYWORD | TARGETING_EXPRESSION
+    Column("targeting", String),
+    Column("match_type", String),
+    *_measures(),
+    Column("source", String, nullable=False),  # report | backfill
+    Column("pulled_at", DateTime, nullable=False),
+)
+
+fact_search_term_daily = Table(
+    "fact_search_term_daily", metadata,
+    Column("profile_id", BigInteger, primary_key=True),
+    Column("date", Date, primary_key=True),
+    Column("target_id", String, primary_key=True),
+    Column("search_term", String, primary_key=True),
+    Column("campaign_id", String, nullable=False, index=True),
+    Column("ad_group_id", String),
+    *_measures(),
+    Column("source", String, nullable=False),
+    Column("pulled_at", DateTime, nullable=False),
+)
+
+fact_placement_daily = Table(
+    "fact_placement_daily", metadata,
+    Column("profile_id", BigInteger, primary_key=True),
+    Column("date", Date, primary_key=True),
+    Column("campaign_id", String, primary_key=True),
+    Column("placement", String, primary_key=True),
+    *_measures(),
+    Column("source", String, nullable=False),
+    Column("pulled_at", DateTime, nullable=False),
+)
+
+fact_product_daily = Table(
+    "fact_product_daily", metadata,
+    Column("profile_id", BigInteger, primary_key=True),
+    Column("date", Date, primary_key=True),
+    Column("ad_group_id", String, primary_key=True),
+    Column("sku", String, primary_key=True),
+    Column("campaign_id", String, nullable=False, index=True),
+    Column("asin", String),
+    *_measures(),
+    Column("source", String, nullable=False),
+    Column("pulled_at", DateTime, nullable=False),
+)
+
+stream_hourly = Table(
+    "stream_hourly", metadata,
+    Column("profile_id", BigInteger, primary_key=True),
+    Column("hour", DateTime, primary_key=True),  # account-local hour start
+    Column("target_id", String, primary_key=True),
+    Column("placement", String, primary_key=True),
+    Column("campaign_id", String, nullable=False, index=True),
+    Column("ad_group_id", String),
+    *_measures(),
+    Column("updated_at", DateTime, nullable=False),
+)
+
+budget_usage = Table(
+    "budget_usage", metadata,
+    Column("profile_id", BigInteger, primary_key=True),
+    Column("campaign_id", String, primary_key=True),
+    Column("observed_at", DateTime, primary_key=True),
+    Column("budget", Float),
+    Column("usage_pct", Float),
+)
+
+stream_seen = Table(
+    "stream_seen", metadata,
+    Column("idempotency_id", String, primary_key=True),
+    Column("received_at", DateTime, nullable=False),
+)
+
+sales_daily = Table(
+    "sales_daily", metadata,
+    Column("profile_id", BigInteger, primary_key=True),
+    Column("date", Date, primary_key=True),
+    Column("sku", String, primary_key=True),
+    Column("units", Integer, nullable=False),
+    Column("sales", MONEY, nullable=False),
+    Column("pulled_at", DateTime, nullable=False),
+)
+
+inventory = Table(
+    "inventory", metadata,
+    Column("profile_id", BigInteger, primary_key=True),
+    Column("observed_at", DateTime, primary_key=True),
+    Column("sku", String, primary_key=True),
+    Column("asin", String),
+    Column("quantity", Integer, nullable=False),
+)
+
+pull_runs = Table(
+    "pull_runs", metadata,
+    Column("id", BigInteger, primary_key=True, autoincrement=True),
+    Column("profile_id", BigInteger),
+    Column("feed", String, nullable=False),  # entities, stream, report:spTargeting, sales, ...
+    Column("window", String),
+    Column("started_at", DateTime, nullable=False),
+    Column("finished_at", DateTime),
+    Column("status", String, nullable=False),  # ok | rejected_rows | failed
+    Column("rows", Integer, default=0),
+    Column("rejected", Integer, default=0),
+    Column("error", Text),
+)
+
+health_alerts = Table(
+    "health_alerts", metadata,
+    Column("id", BigInteger, primary_key=True, autoincrement=True),
+    Column("profile_id", BigInteger),
+    Column("feed", String, nullable=False),
+    Column("kind", String, nullable=False),  # stale | failed | invalid_rows | mismatch
+    Column("severity", String, nullable=False),  # warning | critical
+    Column("message", Text, nullable=False),
+    Column("details", JSONT),
+    Column("opened_at", DateTime, nullable=False),  # account-local time
+    Column("last_seen_at", DateTime, nullable=False),
+    Column("resolved_at", DateTime),
+)
+
+FACT_TABLES = {
+    "spTargeting": fact_target_daily,
+    "spSearchTerm": fact_search_term_daily,
+    "spCampaigns": fact_placement_daily,
+    "spAdvertisedProduct": fact_product_daily,
+}
+
+
+def make_engine(url: str) -> Engine:
+    return create_engine(url, pool_pre_ping=True, future=True)
+
+
+def create_all(engine: Engine) -> None:
+    metadata.create_all(engine)

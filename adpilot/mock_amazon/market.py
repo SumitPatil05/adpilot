@@ -87,6 +87,7 @@ class Market:
         self.stream_pending: list[dict] = []  # messages not yet due (settling conversions)
         self.stream_ready: list[dict] = []  # due messages, waiting for the consumer
         self.subscriptions: dict[str, dict] = {}  # subscriptionId -> {profile_id, dataSetId}
+        self.stream_paused = False  # fault injection: the feed silently stops
         self.history = self._generate_history(history_days)
         self.history_sales = self._history_sales
         self._facts_cache: pd.DataFrame | None = None
@@ -471,6 +472,8 @@ class Market:
                                     (t + timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%S+05:30")})
 
     def _queue(self, due: datetime, body: dict):
+        if self.stream_paused:
+            return
         self.stream_pending.append({"due": due, "body": {"idempotency_id": str(uuid.uuid4()),
                                                          **body}})
 

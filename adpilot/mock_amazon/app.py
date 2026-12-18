@@ -100,7 +100,8 @@ class MockState:
         self.tokens: dict[str, dict] = {}
         self.reports: dict[str, dict] = {}
         self.config = {"error_rate": error_rate, "throttle_rps": throttle_rps,
-                       "report_delay_s": report_delay_s, "token_ttl_s": token_ttl_s}
+                       "report_delay_s": report_delay_s, "token_ttl_s": token_ttl_s,
+                       "stream_paused": False, "corrupt_reports": False}
         self.buckets: dict[str, list[float]] = {}
         self.in_flight: dict[str, tuple[float, dict]] = {}
         self.random = random.Random(seed)
@@ -513,6 +514,10 @@ def create_app(**kwargs) -> FastAPI:
             rec["acosClicks7d"] = round(100 * cost / sales, 2) if sales else None
             rec["roasClicks7d"] = round(sales / cost, 2) if cost else None
             out.append({c: rec.get(c) for c in cols})
+        if st.config["corrupt_reports"] and out:  # fault injection: malformed rows
+            for i in range(0, len(out), 3):
+                out[i] = {**out[i], "clicks": -5}
+                out[i].pop("cost", None)
         return out
 
     def _expr_text(expr: list[dict]) -> str:
@@ -692,6 +697,7 @@ def create_app(**kwargs) -> FastAPI:
         for k in st.config:
             if k in body:
                 st.config[k] = body[k]
+        st.market.stream_paused = bool(st.config["stream_paused"])
         return st.config
 
     @app.get("/_mock/history")

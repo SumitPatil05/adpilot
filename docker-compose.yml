@@ -1,0 +1,18 @@
+# Local Postgres for AdPilot. `docker compose up -d` then use the default ADPILOT_DATABASE_URL.
+services:
+  db:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: adpilot
+      POSTGRES_PASSWORD: adpilot
+      POSTGRES_DB: adpilot
+    ports: ["5432:5432"]
+    volumes: ["pgdata:/var/lib/postgresql/data"]
+    command: ["postgres", "-c", "max_connections=200"]
+  db-init:
+    image: postgres:16
+    depends_on: [db]
+    environment: {PGPASSWORD: adpilot}
+    entrypoint: ["sh", "-c", "sleep 5; psql -h db -U adpilot -c 'CREATE DATABASE adpilot_test' || true"]
+volumes:
+  pgdata:

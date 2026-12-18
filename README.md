@@ -13,8 +13,26 @@ configuration change. All data is synthetic, for fictional brands only.
 ```bash
 uv venv && uv pip install -e . pytest ruff
 cp .env.example .env      # defaults: mock Amazon API, Claude offline
+docker compose up -d      # Postgres (adpilot + adpilot_test databases)
 .venv/bin/pytest
+
+# terminal 1: the mock Amazon Ads API
+.venv/bin/uvicorn adpilot.mock_amazon.app:from_env --factory --port 8100
+# terminal 2: first run loads 2 years of history (~1 min), then runs hourly cycles
+.venv/bin/python -m adpilot.pipeline.worker --setup --cycles 24 --advance-hours 1
 ```
+
+## Pipeline
+
+`adpilot/pipeline/ingest.py` runs one cycle every 15 minutes (or one simulated hour per
+cycle against the mock): sync entity state with a snapshot on every change, drain
+Marketing Stream into hourly facts (de-duplicated), re-pull the last 3 days of daily
+reports every 6 hours (conversions settle), pull total sales and inventory from the
+Selling Partner API, then run health checks. Everything lands in Postgres
+(`adpilot/store/schema.py`) and is kept forever. Health alerts, in plain English: stream
+silent for over 2 hours, reports out of date, failed pulls (with the reason), malformed
+rows rejected, and stream vs report spend mismatches over 3%. Alerts resolve themselves
+when the condition clears.
 
 ## Mock Amazon Ads API
 
@@ -50,5 +68,5 @@ Simulator-only controls live under `/_mock`: `POST /_mock/clock/advance {"hours"
 Phase A (foundation and data)
 - [x] 1. Repo, configuration, tests, core KPI metrics
 - [x] 2. Mock Amazon Ads API
-- [ ] 3. Pipeline, storage and health checks
+- [x] 3. Pipeline, storage and health checks
 - [ ] 4. Metrics and dashboards

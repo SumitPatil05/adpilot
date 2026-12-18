@@ -1,0 +1,66 @@
+"""Background worker: runs pipeline cycles forever (or N times).
+
+  python -m adpilot.pipeline.worker --setup            # first run: accounts, stream, history
+  python -m adpilot.pipeline.worker --every 900        # production cadence: every 15 minutes
+  python -m adpilot.pipeline.worker --cycles 48 --advance-hours 1   # mock: 2 simulated days
+"""
+from __future__ import annotations
+
+import argparse
+import logging
+import time
+
+import httpx
+
+from adpilot.amazon.client import AmazonAdsClient, StreamConsumer
+from adpilot.config import AmazonMode, get_settings
+from adpilot.pipeline.ingest import MockClock, Pipeline, SystemClock
+from adpilot.store.schema import create_all, make_engine
+
+log = logging.getLogger("adpilot.worker")
+
+
+def build(settings=None) -> tuple[Pipeline, MockClock | None]:
+    s = settings or get_settings()
+    engine = make_engine(s.database_url)
+    create_all(engine)
+    http = httpx.Client(base_url=s.amazon_base_url, timeout=60)
+    client = AmazonAdsClient(s, http=http)
+    if s.amazon_mode is AmazonMode.MOCK:
+        clock = MockClock(http)
+        return Pipeline(engine, client, clock, StreamConsumer(http), s), clock
+    # Real mode: Marketing Stream arrives via SQS; the SQS consumer is wired in Phase D.
+    return Pipeline(engine, client, SystemClock(), None, s), None
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--setup", action="store_true", help="discover accounts and backfill history")
+    p.add_argument("--backfill-days", type=int, default=730)
+    p.add_argument("--cycles", type=int, default=0, help="0 = run forever")
+    p.add_argument("--every", type=float, default=900, help="seconds between cycles")
+    p.add_argument("--advance-hours", type=int, default=0,
+                   help="mock only: advance the simulator this many hours before each cycle")
+    a = p.parse_args(argv)
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+    pipe, clock = build()
+    if a.setup:
+        pipe.setup(backfill_days=a.backfill_days)
+        log.info("setup done: %d accounts", len(pipe.accounts()))
+    n = 0
+    while a.cycles == 0 or n < a.cycles:
+        if a.advance_hours and clock:
+            clock.advance(a.advance_hours)
+        res = pipe.run_cycle()
+        n += 1
+        for al in pipe.open_alerts():
+            log.warning("ALERT [%s] %s", al["severity"], al["message"])
+        log.info("cycle %d at %s: %d open alerts", n, clock.now() if clock else "-",
+                     res["alerts_open"])
+        if a.cycles == 0 or n < a.cycles:
+            time.sleep(0 if a.advance_hours else a.every)
+
+
+if __name__ == "__main__":
+    main()
