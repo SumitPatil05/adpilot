@@ -224,7 +224,7 @@ def main():
         acos_chart(daily)
 
     tabs = st.tabs(["Brands", "Campaigns", "Products", "Placements", "Search terms",
-                    "Cost sheet"])
+                    "Goals and limits", "Cost sheet"])
     ts_acc = A.total_sales_by_account(tot)
     with tabs[0]:
         acc = M.summarise(camp, ["profile_id", "account"], total_sales=ts_acc)
@@ -268,7 +268,39 @@ def main():
                                   "clicks", "acos", "cvr", "cpc"])
         st.caption("Search terms come from daily reports, so today is not included.")
     with tabs[5]:
+        goals_tab(eng, pids)
+    with tabs[6]:
         cost_sheet(eng, pids, accts)
+
+
+def goals_tab(eng, pids):
+    from adpilot.engine import goals as G
+    pols = G.load_account_policies(eng)
+    names = A.entity_names(eng, "campaign")
+    for pid in pids:
+        p = pols.get(pid)
+        if p is None:
+            continue
+        st.markdown(f"**{p.name}**: {p.default_goal.describe() if p.default_goal else 'no goal set'}")
+        rows = [{"Campaign": names.get(c, c), "Goal": g.describe(), "Note": g.note or ""}
+                for c, g in p.campaign_goals.items()]
+        if rows:
+            st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch")
+        lim = p.limits
+        st.caption(
+            f"Hard limits: bid step at most {lim.max_bid_change_pct:.0%}, budget step at most "
+            f"{lim.max_budget_change_pct:.0%}, daily spend at most "
+            f"{lim.daily_spend_ceiling_pct:.0%} of budget, bids ₹{lim.min_bid:g} to "
+            f"₹{lim.max_bid:g}, at least {lim.min_clicks_for_bid_change} clicks before a bid "
+            f"change, at most {lim.max_actions_per_day} changes a day"
+            + (f", {len(lim.protected_campaign_ids)} protected campaign(s)"
+               if lim.protected_campaign_ids else "") + ".")
+        on = st.toggle("Kill switch: stop all changes for this brand", value=lim.kill_switch,
+                       key=f"kill-{pid}")
+        if on != lim.kill_switch:
+            G.set_kill_switch(eng, pid, on)
+            st.rerun()
+        st.divider()
 
 
 def cost_sheet(eng, pids, accts):

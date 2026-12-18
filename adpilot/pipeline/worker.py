@@ -47,6 +47,10 @@ def main(argv=None):
     pipe, clock = build()
     if a.setup:
         pipe.setup(backfill_days=a.backfill_days)
+        if get_settings().amazon_mode is AmazonMode.MOCK:
+            from adpilot.engine.goals import load_account_policies, seed_demo_goals
+            if not any(p.default_goal for p in load_account_policies(pipe.db).values()):
+                log.info("seeded %d demo goals", seed_demo_goals(pipe.db))
         log.info("setup done: %d accounts", len(pipe.accounts()))
     n = 0
     while a.cycles == 0 or n < a.cycles:

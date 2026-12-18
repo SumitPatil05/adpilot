@@ -223,6 +223,35 @@ sku_costs = Table(  # optional margin guardrail, entered in the app (never uploa
     Column("updated_at", DateTime, server_default=func.now()),
 )
 
+goals = Table(  # what each account or campaign is steering toward
+    "goals", metadata,
+    Column("id", BigInteger, primary_key=True, autoincrement=True),
+    Column("profile_id", BigInteger, nullable=False, index=True),
+    Column("campaign_id", String),  # null = account-wide default
+    Column("kind", String, nullable=False),  # target_acos|target_roas|target_tacos|spend_cap|growth
+    Column("value", Float, nullable=False),
+    Column("acos_ceiling", Float),  # growth mode: buy share while ACoS stays under this
+    Column("daily_spend_cap", Float),  # optional INR cap on top of any goal
+    Column("note", Text),
+    Column("updated_at", DateTime, server_default=func.now()),
+    UniqueConstraint("profile_id", "campaign_id", name="uq_goal_scope"),
+)
+
+brand_policies = Table(  # each brand's hard limits; can only tighten the global defaults
+    "brand_policies", metadata,
+    Column("profile_id", BigInteger, primary_key=True),
+    Column("max_bid_change_pct", Float),
+    Column("daily_spend_ceiling_pct", Float),
+    Column("max_budget_change_pct", Float),
+    Column("min_bid", Float),
+    Column("max_bid", Float),
+    Column("min_clicks_for_bid_change", Integer),
+    Column("max_actions_per_day", Integer),
+    Column("protected_campaign_ids", JSONT),  # never changed by the agent
+    Column("kill_switch", Boolean, nullable=False, default=False),
+    Column("updated_at", DateTime, server_default=func.now()),
+)
+
 FACT_TABLES = {
     "spTargeting": fact_target_daily,
     "spSearchTerm": fact_search_term_daily,

@@ -44,6 +44,18 @@ class HardLimits(BaseSettings):
     min_bid: float = Field(1.0, gt=0)
     """Amazon India minimum keyword bid in INR."""
 
+    max_budget_change_pct: float = Field(0.25, gt=0, le=1.0)
+    """Largest daily-budget change allowed in one step."""
+
+    max_bid: float = Field(150.0, gt=0)
+    """Highest keyword bid the agent may set (INR)."""
+
+    min_clicks_for_bid_change: int = Field(15, ge=1)
+    """Minimum clicks in the lookback before a bid is changed on performance."""
+
+    max_actions_per_day: int = Field(200, ge=0)
+    """Per-account cap on agent changes per day."""
+
     kill_switch: bool = False
     """When true, the agent makes no changes at all (it still monitors and alerts)."""
 
