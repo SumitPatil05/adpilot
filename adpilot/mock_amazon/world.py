@@ -170,6 +170,11 @@ class Query:
     tos_lift: float  # CVR multiplier at top of search
 
 
+# Scales search volume, budgets, stock and organic sales together, so each brand sells
+# enough per hour (~100-150 orders a day) for monitors to tell a real drop from noise.
+VOLUME = 10.0
+
+
 # ---------------------------------------------------------------------------
 # Catalogue. Invented brands; prices are plausible Amazon.in prices.
 # ---------------------------------------------------------------------------
@@ -272,8 +277,9 @@ class World:
             asin = f"B0{key[:2].upper()}{i:02d}{zlib.crc32(f'{key}{sku}{self.seed}'.encode()) % 10**4:04d}"
             # Product launch quantities are sized to sell for a few weeks.
             p = Product(sku, asin, title, float(price), base_organic_units=float(
-                rng.uniform(3, 9) * (1800 / price) ** 0.5), stock=int(rng.integers(900, 2000)),
-                restock_qty=1500, restock_every_days=14)
+                VOLUME * rng.uniform(3, 9) * (1800 / price) ** 0.5),
+                stock=int(VOLUME * rng.integers(900, 2000)),
+                restock_qty=int(VOLUME * 1500), restock_every_days=14)
             brand.products[sku] = p
             # price-tier competitor CPC level in INR
             cpc_level = float(np.clip(price / 160, 5, 40)) * rng.uniform(0.8, 1.2)
@@ -302,7 +308,7 @@ class World:
     def _add_queries(self, rng, profile_id, sku, head, longtail, junk, brand_word, cpc):
         def add(text, kind, searches, cbid, ctr, cvr, lift):
             self.queries.append(Query(len(self.queries), profile_id, sku, text, kind,
-                                      float(searches), float(cbid), float(ctr), float(cvr),
+                                      float(searches) * VOLUME, float(cbid), float(ctr), float(cvr),
                                       float(lift)))
 
         add(head, "generic", rng.uniform(5000, 12000), cpc * 1.15, rng.uniform(0.004, 0.006),
@@ -315,7 +321,7 @@ class World:
                 rng.uniform(0.004, 0.007), rng.uniform(0.025, 0.04), rng.uniform(1.2, 1.5))
         for t in junk:
             add(t, "junk", rng.uniform(800, 2500), cpc * rng.uniform(0.5, 0.8),
-                rng.uniform(0.004, 0.006), rng.uniform(0.001, 0.004), 1.0)
+                rng.uniform(0.004, 0.006), rng.uniform(0.0005, 0.0015), 1.0)
         add(f"{brand_word} {head}", "branded", rng.uniform(150, 500), cpc * 0.4,
             rng.uniform(0.02, 0.04), rng.uniform(0.08, 0.12), 1.1)
         for j in range(2):  # product pages of (invented) competitor ASINs
@@ -350,7 +356,8 @@ class World:
             self._keyword(ag, t, "EXACT", round(cpc * rng.uniform(1.0, 1.2), 2))
 
     def _campaign(self, profile_id, name, ttype, budget, start) -> Campaign:
-        c = Campaign(self.new_id(), profile_id, name, ttype, "ENABLED", float(budget), start)
+        c = Campaign(self.new_id(), profile_id, name, ttype, "ENABLED",
+                     float(budget) * VOLUME, start)
         self.campaigns[c.campaignId] = c
         return c
 
@@ -391,7 +398,7 @@ class World:
             q(t).daily_searches *= 2.5
             q(t).ctr = 0.008
         anc = q("earbuds with anc under 2000")
-        anc.cvr, anc.daily_searches = 0.08, 4500
+        anc.cvr, anc.daily_searches = 0.08, 4500 * VOLUME
         # Voltra: smartwatch exact keyword bid ~2.4x market, so ACoS runs far above target.
         sw = kw("smartwatch for men", "EXACT")
         sw.bid = round(q("smartwatch for men").comp_bid * 2.4, 2)
@@ -401,11 +408,11 @@ class World:
         pb.bid = round(q("power bank 20000mah").comp_bid * 0.5, 2)
         q("power bank 20000mah").cvr = 0.07
         # Voltra: exact earbuds campaign budget far too small for its demand.
-        camp("VOL-EB1 | SP | Exact").budget = 300.0
+        camp("VOL-EB1 | SP | Exact").budget = 300.0 * VOLUME
         q("wireless earbuds").cvr = 0.08
         # Kelvora: air fryer stock low, restock paused (will run out in ~3 days).
         af = self.brands["kelvora"].products["KEL-AF1"]
-        af.stock, af.restock_paused = 90, True
+        af.stock, af.restock_paused = int(90 * VOLUME), True
         # Kelvora: top-of-search converts far better than elsewhere (all adjustments 0%).
         for x in self.queries:
             if x.profile_id == self.brands["kelvora"].profile_id and x.kind != "pt":

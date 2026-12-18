@@ -45,7 +45,7 @@ def _exact_ad_group_for(ctx: Context, sku: str, kws: pd.DataFrame,
     """The enabled manual ad group for this SKU that holds the most exact keywords."""
     exact = kws[(kws.state == "ENABLED") & (kws.match == "EXACT")]
     counts = exact.groupby(["campaign_id", "ad_group_id"]).size().sort_values(ascending=False)
-    for (cid, agid) in counts:
+    for (cid, agid) in counts.index:
         if ag_skus.get(agid) == {sku} and ctx.live(cid):
             return cid, agid
     return None

@@ -14,6 +14,8 @@ import httpx
 
 from adpilot.amazon.client import AmazonAdsClient, StreamConsumer
 from adpilot.config import AmazonMode, get_settings
+from adpilot.engine.monitors import open_alerts as monitor_alerts
+from adpilot.engine.run import run_engine
 from adpilot.pipeline.ingest import MockClock, Pipeline, SystemClock
 from adpilot.store.schema import create_all, make_engine
 
@@ -58,8 +60,14 @@ def main(argv=None):
             clock.advance(a.advance_hours)
         res = pipe.run_cycle()
         n += 1
+        # the decision engine runs after every pull: optimisers, rules and monitors
+        ds = run_engine(pipe.db, pipe.clock.now())
+        acted = sum(d.status == "proposed" for d in ds)
         for al in pipe.open_alerts():
-            log.warning("ALERT [%s] %s", al["severity"], al["message"])
+            log.warning("FEED [%s] %s", al["severity"], al["message"])
+        for al in monitor_alerts(pipe.db):
+            log.warning("ALERT [%s] %s: %s", al["severity"], al["title"], al["message"])
+        log.info("engine: %d decisions", acted)
         log.info("cycle %d at %s: %d open alerts", n, clock.now() if clock else "-",
                      res["alerts_open"])
         if a.cycles == 0 or n < a.cycles:

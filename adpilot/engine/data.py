@@ -23,6 +23,12 @@ _SHAPE = np.array([1.2, 0.7, 0.4, 0.3, 0.3, 0.5, 1.2, 2.5, 3.6, 4.4, 4.9, 5.1,
                    5.3, 5.2, 5.0, 5.0, 5.2, 5.6, 6.0, 6.6, 7.3, 7.6, 6.6, 3.9])
 DEFAULT_HOUR_SHARE = _SHAPE / _SHAPE.sum()
 
+# Typical conversion rate by local hour relative to the day's average (late night buys
+# less, evenings more). A prior for monitors until an account has its own hourly history.
+_CVR = np.array([0.6, 0.5, 0.5, 0.5, 0.5, 0.6, 0.7, 0.85, 0.95, 1.0, 1.0, 1.0,
+                 1.0, 1.0, 1.0, 1.0, 1.05, 1.1, 1.15, 1.2, 1.2, 1.15, 1.0, 0.8])
+DEFAULT_HOUR_CVR = _CVR / float((_CVR * DEFAULT_HOUR_SHARE).sum())
+
 # Share of a click's conversions Amazon reports by age (hours since the click).
 SETTLE_STEPS = ((24, 0.6), (72, 0.9))
 

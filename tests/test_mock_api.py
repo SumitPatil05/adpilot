@@ -106,7 +106,7 @@ def test_search_term_report_shows_planted_waste(env):
         t["cost"] += r["cost"]
         t["orders"] += r["purchases7d"]
     case = by_term["earbuds case"]
-    assert case["clicks"] > 100 and case["orders"] <= 3  # planted wasted spend
+    assert case["clicks"] > 100 and case["orders"] / case["clicks"] < 0.005  # planted waste
     anc = by_term["earbuds with anc under 2000"]
     assert anc["orders"] / anc["clicks"] > 0.04  # planted converting term
     assert set(rows[0]) == {"searchTerm", "campaignName", "keyword", "matchType",
@@ -235,7 +235,7 @@ def test_selling_partner_sales_and_inventory_with_stock_out():
     days = client.order_metrics(token, datetime(2026, 12, 10), datetime(2026, 12, 18))
     assert len(days) == 8 and all(d["totalSales"]["amount"] > 0 for d in days)
     inv = {i["sellerSku"]: i["totalQuantity"] for i in client.inventory(token)}
-    assert inv["KEL-AF1"] == 90  # planted low stock
+    assert inv["KEL-AF1"] == 900  # planted low stock (90 x VOLUME)
     http.post("/_mock/scenarios", json={"name": "stock_out", "params": {"sku": "KEL-MG1"}})
     advance(http, 24)
     inv = {i["sellerSku"]: i["totalQuantity"] for i in client.inventory(token)}

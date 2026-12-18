@@ -315,6 +315,21 @@ budget_baselines = Table(  # total daily budget at the start of each day (for th
     Column("total_budget", Float, nullable=False),
 )
 
+monitor_alerts = Table(  # business alerts from the monitors (data-feed health is separate)
+    "monitor_alerts", metadata,
+    Column("id", BigInteger, primary_key=True, autoincrement=True),
+    Column("profile_id", BigInteger, nullable=False, index=True),
+    Column("kind", String, nullable=False),  # cvr_drop | ctr_drop | cpc_jump | spend_spike | ...
+    Column("scope_id", String, nullable=False),  # account, campaign or SKU it is about
+    Column("severity", String, nullable=False),  # info | warning | critical
+    Column("title", String, nullable=False),
+    Column("message", Text, nullable=False),
+    Column("details", JSONT),
+    Column("opened_at", DateTime, nullable=False),  # account-local time
+    Column("last_seen_at", DateTime, nullable=False),
+    Column("resolved_at", DateTime),
+)
+
 FACT_TABLES = {
     "spTargeting": fact_target_daily,
     "spSearchTerm": fact_search_term_daily,

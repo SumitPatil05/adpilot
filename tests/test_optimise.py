@@ -92,7 +92,9 @@ def test_budget_reallocation_when_the_spend_ceiling_binds(ready):
 
 def test_thin_data_is_left_alone_with_a_note(ready):
     app, eng = ready
-    ds = run_engine(eng, now_of(app), LIM)
+    # a brand that wants more evidence per change: low-traffic targets get a note instead
+    strict = HardLimits(_env_file=None, min_clicks_for_bid_change=300)
+    ds = run_engine(eng, now_of(app), strict)
     skipped = find(ds, module="bids", status="skipped")
     assert skipped and all("clicks" in d.skip_reason or "limit" in d.skip_reason
                            for d in skipped)

@@ -26,6 +26,8 @@ from datetime import date, datetime, timedelta
 import numpy as np
 import pandas as pd
 
+from adpilot.sales_calendar import EVENTS, SaleEvent
+
 from .world import CURRENCY, MARKETPLACE_ID, World
 
 SIM_START = datetime(2026, 12, 18, 0, 0)  # local time (IST), naive
@@ -39,27 +41,8 @@ HOUR_WEIGHTS = _HOUR_SHAPE / _HOUR_SHAPE.sum()
 HOUR_CVR = np.array([0.6, 0.5, 0.45, 0.45, 0.5, 0.55, 0.7, 0.85, 0.95, 1.0, 1.0, 1.0,
                      1.0, 1.0, 1.0, 1.0, 1.05, 1.1, 1.15, 1.2, 1.2, 1.15, 1.0, 0.8])
 
+
 SETTLE = (0.6, 0.3, 0.1)  # conversion share reported at +0 h, +24 h, +72 h
-
-
-@dataclass
-class SaleEvent:
-    name: str
-    start: date
-    end: date
-    traffic: float
-    cvr: float
-
-
-# Invented approximations of the big Indian sale windows, for history and event mode.
-EVENTS = [
-    SaleEvent("Republic Day sale 2025", date(2025, 1, 13), date(2025, 1, 19), 1.6, 1.15),
-    SaleEvent("Prime Day 2025", date(2025, 7, 12), date(2025, 7, 14), 2.2, 1.25),
-    SaleEvent("Great Indian Festival 2025", date(2025, 9, 23), date(2025, 10, 6), 3.5, 1.4),
-    SaleEvent("Republic Day sale 2026", date(2026, 1, 16), date(2026, 1, 22), 1.6, 1.15),
-    SaleEvent("Prime Day 2026", date(2026, 7, 11), date(2026, 7, 13), 2.3, 1.25),
-    SaleEvent("Great Indian Festival 2026", date(2026, 9, 23), date(2026, 10, 8), 3.6, 1.4),
-]
 
 
 @dataclass

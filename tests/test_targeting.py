@@ -43,8 +43,8 @@ def test_custom_rules_run_alongside_the_ai(ready):  # noqa: F811
     app, eng = ready
     rid = save_rule(eng, {
         "profile_id": VOLTRA, "name": "Pause money-losers", "scope": "keyword",
-        "window_days": 14, "conditions": [{"metric": "spend", "op": ">=", "value": 500},
-                                          {"metric": "orders", "op": "<", "value": 1}],
+        "window_days": 14, "conditions": [{"metric": "spend", "op": ">=", "value": 5000},
+                                          {"metric": "acos", "op": ">=", "value": 0.35}],
         "action": {"type": "pause"}})
     save_rule(eng, {"profile_id": None, "name": "Trim weak campaigns", "scope": "campaign",
                     "window_days": 14, "conditions": [{"metric": "acos", "op": ">",
@@ -53,7 +53,7 @@ def test_custom_rules_run_alongside_the_ai(ready):  # noqa: F811
     ds = run_engine(eng, now_of(app), LIM)
     paused = find(ds, module="rule", profile=VOLTRA)
     sw = [d for d in paused if d.action == "set_state"]
-    assert sw and all(d.evidence["spend"] >= 500 and d.evidence["orders"] < 1 for d in sw)
+    assert sw and all(d.evidence["spend"] >= 5000 and d.evidence["acos"] >= 0.35 for d in sw)
     assert "smartwatch for men (exact)" in {d.label for d in sw}
     assert all(d.evidence["rule_id"] == rid for d in sw)
     assert "matched rule 'Pause money-losers'" in sw[0].explanation

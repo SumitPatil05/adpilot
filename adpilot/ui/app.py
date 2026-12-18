@@ -153,6 +153,21 @@ def today_strip(eng, pids, today):
     st.divider()
 
 
+def monitor_alerts(eng, pids, accts):
+    """Business alerts raised by AdPilot's monitors around the clock."""
+    from adpilot.engine.monitors import open_alerts
+    names = dict(zip(accts["profile_id"], accts["name"]))
+    rows = [a for p in pids for a in open_alerts(eng, p)]
+    if not rows:
+        return
+    order = {"critical": 0, "warning": 1, "info": 2}
+    st.subheader("Alerts")
+    for a in sorted(rows, key=lambda a: (order.get(a["severity"], 3), a["opened_at"])):
+        show = {"critical": st.error, "warning": st.warning}.get(a["severity"], st.info)
+        show(f"**{names.get(a['profile_id'], '')}: {a['title']}** "
+             f"(since {a['opened_at']:%d %b %H:%M}). {a['message']}")
+
+
 def main():
     eng = engine()
     accts = A.accounts(eng)
@@ -197,6 +212,7 @@ def main():
         (st.error if a.severity == "critical" else st.warning)(f"Data health: {a.message}",
                                                                 icon="⚠️")
 
+    monitor_alerts(eng, pids, accts)
     today_strip(eng, pids, today)
     camp = A.campaign_daily(eng, pids, start, end)
     ads_sku, tot = A.sku_daily(eng, pids, start, end)

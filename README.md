@@ -76,6 +76,27 @@ guardrail (break-even ACoS, profit after ads). Data health alerts show at the to
 | `ADPILOT_DAILY_SPEND_CEILING_PCT` | `1.10` | Daily spend may not exceed 110% of budget |
 | `ADPILOT_KILL_SWITCH` | `false` | Stop all changes; monitoring continues |
 
+## Decision engine
+
+After every pipeline cycle the worker runs `adpilot/engine/run.py` for every account.
+Each module returns decisions with a trigger, the numbers behind it, the goal it
+serves, the expected effect and a plain-English explanation, or a "why I didn't act"
+note. Every change respects the hard limits (bid step, budget step, min/max bid, spend
+ceiling, protected campaigns, kill switch); a brand can only make limits stricter.
+
+- `goals.py`: per-campaign and per-brand goals (target ACoS, ROAS, TACoS, daily spend
+  cap, growth) and brand hard limits.
+- `optimise.py`: bids, budget pacing and reallocation, placement adjustments, dayparting.
+- `targeting.py`: search-term harvesting, negatives, custom rules (rule builder in the app).
+- `monitors.py`: anomaly alerts (conversion crash, click-through drop, CPC jump, spend
+  spike, campaign stopped serving, out of budget), stock-aware actions (cut bids when
+  stock is low, pause at stock-out, resume on restock) and event mode (ramp budgets
+  before a sale using last year's lift for the same sale, hourly pacing during it,
+  cool-down after). Monitors win over routine optimisation on the same keyword.
+
+Decisions are stored as proposals in Phase B; Phase C adds the executor, audit log and
+one-click revert.
+
 ## Build status
 
 Phase A (foundation and data)
@@ -83,3 +104,9 @@ Phase A (foundation and data)
 - [x] 2. Mock Amazon Ads API
 - [x] 3. Pipeline, storage and health checks
 - [x] 4. Metrics and dashboards
+
+Phase B (decision engine)
+- [x] 5. Goals and brand hard limits
+- [x] 6. Optimisers: bids, budgets, placements, dayparting
+- [x] 7. Search-term harvesting, negatives, custom rules
+- [x] 8. Monitors: anomalies, stock-aware, event mode
