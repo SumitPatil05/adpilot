@@ -207,7 +207,7 @@ def watch_anomalies(ctx: Context) -> list[Decision]:
             break
     if crash:
         orders = _n(crash["orders"], "order")
-        msg = (f"Only {orders} from {crash['clicks']} clicks in the last "
+        msg = (f"{'Only ' + orders if crash['orders'] else 'No orders'} from {crash['clicks']} clicks in the last "
                f"{crash['window_hours']} hours, against about {crash['expected_orders']:.0f} "
                f"expected at this time of day (chance of bad luck: "
                f"{crash['p_value']:.1%}). Check the listings for a lost Buy Box, price "
