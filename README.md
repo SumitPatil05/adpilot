@@ -16,6 +16,25 @@ cp .env.example .env      # defaults: mock Amazon API, Claude offline
 .venv/bin/pytest
 ```
 
+## Mock Amazon Ads API
+
+```bash
+.venv/bin/uvicorn adpilot.mock_amazon.app:from_env --factory --port 8100
+```
+
+A market simulator for three fictional Amazon.in brands (Voltra, Kelvora Kitchen,
+Mirevo Grooming) with two years of daily history and planted problems. It serves the
+real API shapes: Login with Amazon tokens, `/v2/profiles`, Sponsored Products v3
+(`/sp/{campaigns,adGroups,keywords,targets,negativeKeywords,productAds}`), Reporting v3
+(async, gzipped JSON, 31-day range, 95-day retention), Marketing Stream subscriptions
+(hourly `sp-traffic`, `sp-conversion` with conversions settling over 72 h, `budget-usage`),
+and minimal Selling Partner API sales and inventory. It injects 429 throttling and 5xx
+errors (`MOCK_ERROR_RATE`, `MOCK_THROTTLE_RPS`) and delays reports (`MOCK_REPORT_DELAY_S`).
+
+Simulator-only controls live under `/_mock`: `POST /_mock/clock/advance {"hours": 24}`,
+`POST /_mock/scenarios {"name": "cvr_crash" | "bid_war" | "stock_out" | "impressions_drop" |
+"sale_event", "params": {...}}`, `GET /_mock/state` (lists the planted problems).
+
 ## Configuration
 
 | Setting | Default | Meaning |
@@ -30,6 +49,6 @@ cp .env.example .env      # defaults: mock Amazon API, Claude offline
 
 Phase A (foundation and data)
 - [x] 1. Repo, configuration, tests, core KPI metrics
-- [ ] 2. Mock Amazon Ads API
+- [x] 2. Mock Amazon Ads API
 - [ ] 3. Pipeline, storage and health checks
 - [ ] 4. Metrics and dashboards
