@@ -252,6 +252,55 @@ brand_policies = Table(  # each brand's hard limits; can only tighten the global
     Column("updated_at", DateTime, server_default=func.now()),
 )
 
+bid_recommendations = Table(  # Amazon's suggested bid range per keyword/target
+    "bid_recommendations", metadata,
+    Column("profile_id", BigInteger, primary_key=True),
+    Column("target_id", String, primary_key=True),
+    Column("low", Float),
+    Column("median", Float),
+    Column("high", Float),
+    Column("fetched_at", DateTime, nullable=False),
+)
+
+decisions = Table(  # every decision the engine makes, including "why I didn't act"
+    "decisions", metadata,
+    Column("id", BigInteger, primary_key=True, autoincrement=True),
+    Column("profile_id", BigInteger, nullable=False, index=True),
+    Column("created_at", DateTime, nullable=False),  # account-local time
+    Column("module", String, nullable=False),  # bids|budget|placement|daypart|harvest|...
+    Column("entity_type", String, nullable=False),
+    Column("entity_id", String, nullable=False),
+    Column("campaign_id", String),
+    Column("ad_group_id", String),
+    Column("action", String, nullable=False),
+    Column("current_value", JSONT),
+    Column("proposed_value", JSONT),
+    Column("trigger", Text, nullable=False),  # what fired, in words
+    Column("evidence", JSONT),  # the numbers
+    Column("goal", Text),
+    Column("expected_effect", Text),
+    Column("confidence", Float),
+    Column("status", String, nullable=False),  # proposed|skipped|superseded|executed|blocked|reverted
+    Column("skip_reason", Text),
+    Column("explanation", Text),  # plain-English, from Claude or the offline template
+    Column("updated_at", DateTime),
+)
+
+daypart_schedules = Table(  # learned hour-of-day bid multipliers per account
+    "daypart_schedules", metadata,
+    Column("profile_id", BigInteger, primary_key=True),
+    Column("multipliers", JSONT, nullable=False),  # 24 floats
+    Column("evidence", JSONT),
+    Column("learned_at", DateTime, nullable=False),
+)
+
+budget_baselines = Table(  # total daily budget at the start of each day (for the spend ceiling)
+    "budget_baselines", metadata,
+    Column("profile_id", BigInteger, primary_key=True),
+    Column("date", Date, primary_key=True),
+    Column("total_budget", Float, nullable=False),
+)
+
 FACT_TABLES = {
     "spTargeting": fact_target_daily,
     "spSearchTerm": fact_search_term_daily,

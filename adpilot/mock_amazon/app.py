@@ -355,6 +355,48 @@ def create_app(**kwargs) -> FastAPI:
             raise ValueError(f"creating {entity} is not supported by the mock yet")
         return ent
 
+    # ------------------------------------------------- bid recommendations
+    @app.post("/sp/targets/bid/recommendations")
+    def bid_recommendations(request: Request, body: dict = Body(...)):
+        """Theme-based bid recommendations (SP v3) for an existing ad group's targets."""
+        pid = ads_auth(request)
+        if "application/vnd.spthemebasedbidrecommendation.v4+json" not in request.headers.get(
+                "content-type", ""):
+            raise HTTPException(415, "Content-Type must be "
+                                     "application/vnd.spthemebasedbidrecommendation.v4+json")
+        w = st.world
+        ag = w.ad_groups.get(str(body.get("adGroupId")))
+        if ag is None or w.campaigns[ag.campaignId].profile_id != pid:
+            raise HTTPException(400, "adGroupId not found")
+        exprs = body.get("targetingExpressions") or []
+        if not exprs or len(exprs) > 100:
+            raise HTTPException(400, "1 to 100 targetingExpressions are required")
+        skus = {a.sku for a in w.product_ads.values() if a.adGroupId == ag.adGroupId}
+        qs = [q for q in w.queries if q.profile_id == pid and q.sku in skus]
+        out = []
+        for e in exprs:
+            typ, val = e.get("type", ""), str(e.get("value", "")).lower()
+            if typ.startswith("KEYWORD_"):
+                words = set(val.split())
+                match = [q for q in qs if q.kind != "pt" and (
+                    q.text == val if typ.endswith("EXACT_MATCH") else
+                    (f" {val} " in f" {q.text} " if typ.endswith("PHRASE_MATCH")
+                     else words <= set(q.text.split())))]
+            elif typ == "ASIN_SAME_AS":
+                match = [q for q in w.queries if q.text == f"asin:{val}"]
+            else:
+                match = [q for q in qs if q.kind != "junk"]
+            if not match:
+                continue
+            c = sum(q.comp_bid * q.daily_searches for q in match) / sum(
+                q.daily_searches for q in match)
+            out.append({"targetingExpression": e, "bidValues": [
+                {"suggestedBid": round(c * f, 2)} for f in (0.8, 1.0, 1.3)]})
+        return JSONResponse({"bidRecommendations": [{
+            "theme": "CONVERSION_OPPORTUNITIES",
+            "bidRecommendationsForTargetingExpressions": out}]},
+            media_type="application/vnd.spthemebasedbidrecommendation.v4+json")
+
     # ------------------------------------------------------- Reporting v3
     @app.post("/reporting/reports")
     def create_report(request: Request, body: dict = Body(...)):

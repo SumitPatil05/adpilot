@@ -486,6 +486,37 @@ class Pipeline:
             n += self._upsert(table, out, ["profile_id", *pk])
         return n
 
+    # ------------------------------------------------- bid recommendations
+    def pull_bid_recommendations(self, profile_id: int):
+        """Fetch Amazon's suggested bids for every enabled keyword and target."""
+        with self.db.connect() as cx:
+            ents = cx.execute(select(S.entities.c.entity_id, S.entities.c.entity_type,
+                                     S.entities.c.campaign_id, S.entities.c.ad_group_id,
+                                     S.entities.c.data).where(and_(
+                S.entities.c.profile_id == profile_id, S.entities.c.state == "ENABLED",
+                S.entities.c.entity_type.in_(["keyword", "target"])))).all()
+        by_ag: dict[tuple, list] = {}
+        for e in ents:
+            d = e.data
+            if e.entity_type == "keyword":
+                expr = {"type": f"KEYWORD_{d['matchType']}_MATCH", "value": d["keywordText"]}
+            else:
+                x = d["expression"][0]
+                expr = ({"type": "ASIN_SAME_AS", "value": x["value"]} if x["type"] ==
+                        "ASIN_SAME_AS" else {"type": x["type"]})
+            by_ag.setdefault((e.campaign_id, e.ad_group_id), []).append((e.entity_id, expr))
+        rows, now = [], self.clock_now
+        for (cid, agid), items in by_ag.items():
+            recs = self.api.bid_recommendations(profile_id, cid, agid, [x for _, x in items])
+            key = {json.dumps(r["targetingExpression"], sort_keys=True): r for r in recs}
+            for tid, expr in items:
+                r = key.get(json.dumps(expr, sort_keys=True))
+                if r:
+                    lo, med, hi = (v["suggestedBid"] for v in r["bidValues"][:3])
+                    rows.append({"profile_id": profile_id, "target_id": tid, "low": lo,
+                                 "median": med, "high": hi, "fetched_at": now})
+        return self._upsert(S.bid_recommendations, rows, ["profile_id", "target_id"]), 0
+
     # ------------------------------------------------- selling partner
     def pull_sales(self, account: dict, start: date, end: date):
         token = account["sp_refresh_token_ref"]
@@ -536,6 +567,8 @@ class Pipeline:
                       lambda pid=pid: self.ensure_stream_subscriptions(pid, destination))
             if backfill_days:
                 self.backfill(pid, backfill_days)
+            self._run(pid, "bid_recommendations", None,
+                      lambda pid=pid: self.pull_bid_recommendations(pid))
         self.health_check()
         self._now = None
 
@@ -552,6 +585,8 @@ class Pipeline:
                 self.pull_reports(pid, start, today - timedelta(days=1))
                 self._run(pid, "sales", f"{start}..{today}",
                           lambda a=a, start=start: self.pull_sales(a, start, today))
+                self._run(pid, "bid_recommendations", None,
+                          lambda pid=pid: self.pull_bid_recommendations(pid))
             self._run(pid, "inventory", None, lambda a=a: self.pull_inventory(a))
         alerts = self.health_check()
         self._now = None

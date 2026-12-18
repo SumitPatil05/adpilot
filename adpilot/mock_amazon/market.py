@@ -35,6 +35,9 @@ HISTORY_DAYS = 730
 _HOUR_SHAPE = np.array([1.2, 0.7, 0.4, 0.3, 0.3, 0.5, 1.2, 2.5, 3.6, 4.4, 4.9, 5.1,
                         5.3, 5.2, 5.0, 5.0, 5.2, 5.6, 6.0, 6.6, 7.3, 7.6, 6.6, 3.9])
 HOUR_WEIGHTS = _HOUR_SHAPE / _HOUR_SHAPE.sum()
+# Late-night shoppers browse more and buy less; evenings convert best (drives dayparting).
+HOUR_CVR = np.array([0.6, 0.5, 0.45, 0.45, 0.5, 0.55, 0.7, 0.85, 0.95, 1.0, 1.0, 1.0,
+                     1.0, 1.0, 1.0, 1.0, 1.05, 1.1, 1.15, 1.2, 1.2, 1.15, 1.0, 0.8])
 
 SETTLE = (0.6, 0.3, 0.1)  # conversion share reported at +0 h, +24 h, +72 h
 
@@ -258,10 +261,12 @@ class Market:
             left = budget_left(c_id)
             f = np.where(spend > left, np.clip(left / np.maximum(spend, 1e-9), 0, 1), 1.0)
             if (f < 1).any():
+                # Amazon stops serving once the budget is spent: the day's spend lands on
+                # the budget, with traffic cut proportionally.
                 fm = f[:, None, None]
-                imp[:, mask, :] = np.floor(imp[:, mask, :] * fm)
-                clicks[:, mask, :] = np.floor(clicks[:, mask, :] * fm)
-                cost[:, mask, :] = clicks[:, mask, :] * cpc[:, mask, :]
+                imp[:, mask, :] = np.round(imp[:, mask, :] * fm)
+                clicks[:, mask, :] = np.round(clicks[:, mask, :] * fm)
+                cost[:, mask, :] = cost[:, mask, :] * fm
         orders = rng.binomial(clicks.astype(int), np.clip(np.stack([cvr0, cvr], -1), 0, 0.9))
         units = orders + rng.binomial(orders, 0.08)
         sales = units * arr["price"][None, :, None]
@@ -387,7 +392,7 @@ class Market:
         noise = self.rng.lognormal(0, 0.2, len(searches))
         S = (searches * seas_t * HOUR_WEIGHTS[t.hour] * sc_t * noise)[None, :]
         res = self._serve(S, (comp * sc_comp * (1 + 0.15 * (seas_t > 1.5)))[None, :],
-                          ctr[None, :], (cvr * seas_c * sc_c)[None, :], lift, ispt, arr,
+                          ctr[None, :], (cvr * seas_c * sc_c * HOUR_CVR[t.hour])[None, :], lift, ispt, arr,
                           lambda c: max(w.campaigns[c].budget - self._spent_today.get(c, 0), 0))
         facts = self._facts_frame(res, [t], arr, "HOUR")
         for c_id, spend in facts.groupby("campaign_id")["cost"].sum().items():

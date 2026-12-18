@@ -402,7 +402,7 @@ class World:
         q("power bank 20000mah").cvr = 0.07
         # Voltra: exact earbuds campaign budget far too small for its demand.
         camp("VOL-EB1 | SP | Exact").budget = 300.0
-        q("wireless earbuds").cvr = 0.055
+        q("wireless earbuds").cvr = 0.08
         # Kelvora: air fryer stock low, restock paused (will run out in ~3 days).
         af = self.brands["kelvora"].products["KEL-AF1"]
         af.stock, af.restock_paused = 90, True

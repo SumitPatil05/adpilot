@@ -205,6 +205,21 @@ class AmazonAdsClient:
         return self.update_entities(profile_id, "keywords",
                                     [{"keywordId": k, "bid": round(v, 2)} for k, v in bids.items()])
 
+    def bid_recommendations(self, profile_id: int, campaign_id: str, ad_group_id: str,
+                            expressions: list[dict]) -> list[dict]:
+        """Amazon's suggested bids (low, median, high) for targets in an ad group."""
+        mt = "application/vnd.spthemebasedbidrecommendation.v4+json"
+        out = []
+        for i in range(0, len(expressions), 100):
+            r = self._request("POST", "/sp/targets/bid/recommendations", profile_id, headers={
+                "Content-Type": mt, "Accept": mt}, json={
+                "campaignId": campaign_id, "adGroupId": ad_group_id,
+                "recommendationType": "BIDS_FOR_EXISTING_AD_GROUP",
+                "targetingExpressions": expressions[i:i + 100]})
+            for theme in r.json().get("bidRecommendations", []):
+                out += theme.get("bidRecommendationsForTargetingExpressions", [])
+        return out
+
     # ------------------------------------------------------------ Reporting v3
     def request_report(self, profile_id: int, report_type: str, start: date, end: date,
                        columns: list[str], group_by: list[str], time_unit: str = "DAILY",
