@@ -187,28 +187,34 @@ def test_marketing_stream_hourly_traffic_and_settling_conversions():
         client.subscribe_stream(VOLTRA, ds, "arn:aws:sqs:eu-west-1:000000000000:adpilot")
     assert len(client.list_stream_subscriptions(VOLTRA)) == 3
     consumer = StreamConsumer(http)
-    advance(http, 3)
-    msgs = consumer.receive(5000)
+    advance(http, 24)
+    msgs = drain(consumer)
     traffic = [b for _, b in msgs if b["dataset_id"] == "sp-traffic"]
     assert traffic and all(b["profile_id"] == VOLTRA for b in traffic)
-    hours = {b["time_window_start"] for b in traffic}
-    assert len(hours) == 3
+    assert len({b["time_window_start"] for b in traffic}) == 24
     facts = app.state.mock.market.facts()
     v = facts[facts.profile_id == VOLTRA]
     assert sum(b["cost"] for b in traffic) == pytest.approx(v["cost"].sum(), abs=0.05)
     assert any(b["dataset_id"] == "budget-usage" for _, b in msgs)
     consumer.ack([h for h, _ in msgs])
     assert consumer.receive(10) == []
-    # conversions settle over 72 h: the stream total equals the full total afterwards
+    # conversions settle over 72 h: part arrives later, and the total then matches
+    full = app.state.mock.market._hour_facts
+    total = sum(int(f[f.profile_id == VOLTRA]["orders"].sum()) for f in full)
     early = sum(b["attributed_conversions_7d"] for _, b in msgs
                 if b["dataset_id"] == "sp-conversion")
+    assert total >= 4 and early < total
     advance(http, 80)
-    later = [b for _, b in consumer.receive(100000) if b["dataset_id"] == "sp-conversion"
-             and b["time_window_start"] < "2026-12-18T03"]
-    full = app.state.mock.market._hour_facts
-    first3 = sum(int(f[f.profile_id == VOLTRA]["orders"].sum()) for f in full[:3])
-    assert early < first3 or first3 == 0
-    assert early + sum(b["attributed_conversions_7d"] for b in later) == first3
+    later = [b for _, b in drain(consumer) if b["dataset_id"] == "sp-conversion"
+             and b["time_window_start"] < "2026-12-19"]
+    assert early + sum(b["attributed_conversions_7d"] for b in later) == total
+
+
+def drain(consumer):
+    out = []
+    while batch := consumer.receive(1000, visibility_s=600):
+        out += batch
+    return out
 
 
 def test_unacked_messages_are_redelivered():

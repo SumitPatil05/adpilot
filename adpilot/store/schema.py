@@ -210,6 +210,19 @@ health_alerts = Table(
     Column("resolved_at", DateTime),
 )
 
+sku_costs = Table(  # optional margin guardrail, entered in the app (never uploaded)
+    "sku_costs", metadata,
+    Column("profile_id", BigInteger, primary_key=True),
+    Column("sku", String, primary_key=True),
+    Column("selling_price", Float, nullable=False),
+    Column("cogs", Float, nullable=False),
+    Column("gst_pct", Float, nullable=False, default=0.18),
+    Column("amazon_fee_pct", Float, nullable=False, default=0.15),
+    Column("shipping_per_unit", Float, nullable=False, default=60.0),
+    Column("return_rate", Float, nullable=False, default=0.05),
+    Column("updated_at", DateTime, server_default=func.now()),
+)
+
 FACT_TABLES = {
     "spTargeting": fact_target_daily,
     "spSearchTerm": fact_search_term_daily,

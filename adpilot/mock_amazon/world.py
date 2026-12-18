@@ -272,7 +272,7 @@ class World:
             asin = f"B0{key[:2].upper()}{i:02d}{zlib.crc32(f'{key}{sku}{self.seed}'.encode()) % 10**4:04d}"
             # Product launch quantities are sized to sell for a few weeks.
             p = Product(sku, asin, title, float(price), base_organic_units=float(
-                rng.uniform(15, 45) * (1800 / price) ** 0.5), stock=int(rng.integers(900, 2000)),
+                rng.uniform(3, 9) * (1800 / price) ** 0.5), stock=int(rng.integers(900, 2000)),
                 restock_qty=1500, restock_every_days=14)
             brand.products[sku] = p
             # price-tier competitor CPC level in INR

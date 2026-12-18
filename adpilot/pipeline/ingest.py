@@ -438,6 +438,11 @@ class Pipeline:
                 rows = json.loads(gzip.decompress(r.content))
                 return self._store_history(profile_id, rows), 0
             self._run(profile_id, "backfill:history", f"{days}d", history)
+        acct = next((a for a in self.accounts() if a["profile_id"] == profile_id), None)
+        if acct:
+            first = today - timedelta(days=days)
+            self._run(profile_id, "sales", f"{first}..{today}",
+                      lambda: self.pull_sales(acct, first, today))
         start = today - timedelta(days=min(days, 94))
         while start < today:
             end = min(start + timedelta(days=30), today - timedelta(days=1))

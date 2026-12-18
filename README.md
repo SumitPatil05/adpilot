@@ -53,6 +53,19 @@ Simulator-only controls live under `/_mock`: `POST /_mock/clock/advance {"hours"
 `POST /_mock/scenarios {"name": "cvr_crash" | "bid_war" | "stock_out" | "impressions_drop" |
 "sale_event", "params": {...}}`, `GET /_mock/state` (lists the planted problems).
 
+## Dashboard
+
+```bash
+.venv/bin/streamlit run adpilot/ui/app.py
+```
+
+Agency view (all brands side by side) or a single brand. Any date range, compared with the
+previous period or the same period last year. KPI tiles (spend, ad sales, ROAS, ACoS, TACoS,
+orders, CPC, CTR, CVR, organic sales), a live "today so far" strip from Marketing Stream,
+daily trends, and tables by brand, campaign, product (organic vs ad sales, TACoS), placement
+and search term. An optional cost sheet, entered in the app, switches on the margin
+guardrail (break-even ACoS, profit after ads). Data health alerts show at the top.
+
 ## Configuration
 
 | Setting | Default | Meaning |
@@ -69,4 +82,4 @@ Phase A (foundation and data)
 - [x] 1. Repo, configuration, tests, core KPI metrics
 - [x] 2. Mock Amazon Ads API
 - [x] 3. Pipeline, storage and health checks
-- [ ] 4. Metrics and dashboards
+- [x] 4. Metrics and dashboards
