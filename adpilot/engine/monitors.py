@@ -19,7 +19,7 @@ from datetime import date, datetime, timedelta
 
 import numpy as np
 import pandas as pd
-from sqlalchemy import and_, func, select, update
+from sqlalchemy import and_, func, or_, select, update
 
 from adpilot import sales_calendar as cal
 from adpilot.engine import data as D
@@ -147,6 +147,27 @@ def _decisions_since(ctx: Context, since: datetime, statuses=("executed",)) -> p
     if len(df):
         df["kind"] = [(e or {}).get("kind") for e in df["evidence"]]
     return df
+
+
+def _reshaped_by_adpilot(ctx: Context) -> set[str]:
+    """Campaigns whose traffic AdPilot itself moved: negatives added or search terms
+    moved to Exact in the last 7 days, or bids/states changed in the last 48 hours.
+    A drop to zero there is expected, not a fault."""
+    t = S.decisions
+    with ctx.db.connect() as cx:
+        rows = cx.execute(select(t.c.campaign_id, t.c.evidence).where(and_(
+            t.c.profile_id == ctx.p.profile_id, t.c.status == "executed", or_(
+                and_(t.c.action.in_(["create_negative", "create_keyword"]),
+                     t.c.created_at >= ctx.now - timedelta(days=7)),
+                and_(t.c.action.in_(["set_bid", "set_state", "set_placement_top"]),
+                     t.c.created_at >= ctx.now - timedelta(hours=48)))))).all()
+    out = set()
+    for cid, ev in rows:
+        out.add(str(cid))
+        src = (ev or {}).get("source_campaign_id")
+        if src:
+            out.add(str(src))
+    return out
 
 
 def _cut_bids(ctx: Context, targets: pd.DataFrame, kind: str, trigger: str, effect: str,
@@ -286,6 +307,7 @@ def watch_anomalies(ctx: Context) -> list[Decision]:
     ads = _sku_ads(ctx)
     if len(ads):
         explained |= set(ads.campaign_id) - set(ads[ads.state == "ENABLED"].campaign_id)
+    explained |= _reshaped_by_adpilot(ctx)
     for cid in base.index:
         if not ctx.live(cid):
             continue

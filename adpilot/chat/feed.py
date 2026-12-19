@@ -103,6 +103,10 @@ class TeamChat:
     def post_actions(self, now: datetime, outcomes) -> list[int]:
         """One message per brand for what this cycle executed, blocked or failed."""
         ids = [o.audit_id for o in outcomes if o.audit_id]
+        waiting: dict[int, int] = {}
+        for o in outcomes:
+            if o.status == "deferred":
+                waiting[o.profile_id] = waiting.get(o.profile_id, 0) + 1
         if not ids:
             return []
         a = S.audit_log
@@ -126,6 +130,9 @@ class TeamChat:
             text = f"AdPilot made {', '.join(parts)} at {now:%H:%M}."
             if more > 0:
                 text += f" The audit log has the other {more}."
+            if waiting.get(pid):
+                text += (f" {waiting[pid]} more wait for tomorrow: the daily cap on changes "
+                         f"is reached.")
             mid = self.post(now, pid, "adpilot", "actions", text, items,
                             ref=f"actions:{pid}:{now.isoformat()}")
             if mid:

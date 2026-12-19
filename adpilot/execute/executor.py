@@ -35,9 +35,10 @@ API_ENTITY = {"keyword": ("keywords", "keywordId"), "target": ("targets", "targe
 @dataclass
 class Outcome:
     decision_id: int
-    status: str  # executed | blocked | failed | skipped
+    status: str  # executed | blocked | failed | deferred | reverted
     reason: str | None = None
     audit_id: int | None = None
+    profile_id: int | None = None
 
 
 def _num(v) -> float | None:
@@ -74,6 +75,9 @@ class Executor:
                 continue
             self._baseline(pid, now.date())
             touched = False
+            # incidents first, then the changes AdPilot is most sure about, so the daily
+            # cap (if reached) holds back the least important ones
+            ds.sort(key=lambda d: (d["module"] != "monitor", -(d["confidence"] or 0), d["id"]))
             for d in ds:
                 o = self._execute_one(d, policy, now, actor)
                 out.append(o)
@@ -137,6 +141,14 @@ class Executor:
 
     def _execute_one(self, d: dict, policy: AccountPolicy, now: datetime,
                      actor: str) -> Outcome:
+        if self._executed_today(d["profile_id"], now.date()) >= \
+                policy.limits.max_actions_per_day:
+            why = (f"Waiting: today's cap of {policy.limits.max_actions_per_day} changes is "
+                   f"used up. AdPilot looks at it again tomorrow.")
+            with self.db.begin() as cx:
+                cx.execute(update(S.decisions).where(S.decisions.c.id == d["id"]).values(
+                    status="skipped", skip_reason=why, updated_at=now))
+            return Outcome(d["id"], "deferred", why, None, d["profile_id"])
         why = self.check(d, policy, now)
         if why:
             aid = self._audit(d, now, "blocked", actor, block_reason=why)
