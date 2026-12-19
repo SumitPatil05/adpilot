@@ -31,7 +31,10 @@ MODULE = "monitor"
 CRASH_WINDOWS = (3, 6, 9, 12)  # hours
 CRASH_MIN_EXPECTED = 4.0  # expected orders in the window before a drop can be judged
 CRASH_RATIO = 0.4  # observed below 40% of expected ...
-CRASH_P = 0.01  # ... and less than a 1% chance of being bad luck
+CRASH_P = 0.001  # ... and less than a 0.1% chance of being bad luck (it is checked
+# over 4 windows every hour, so a looser bar raises false alarms several times a week)
+CRASH_CONFIRM = True  # cut bids only when the crash is still there an hour later
+CVR_PRIOR_CLICKS = 50.0  # target-level conversion rate, shrunk toward its campaign's
 RECOVER_MIN_EXPECTED = 3.0
 RECOVER_RATIO = 0.6
 CTR_MIN_EXPECTED = 30.0
@@ -109,12 +112,29 @@ def _hour_index(df: pd.DataFrame) -> np.ndarray:
     return pd.to_datetime(df["hour"]).dt.hour.to_numpy()
 
 
-def _expected_orders(w: pd.DataFrame, base: pd.DataFrame) -> tuple[float, float]:
+def _target_cvr(ctx: Context, base: pd.DataFrame) -> dict[str, float]:
+    """Per keyword/target: its own 14-day conversion rate, shrunk toward its campaign's.
+    The mix of search terms behind a campaign changes as AdPilot works (new exact
+    keywords, negatives), so campaign averages alone drift and fake crashes."""
+    tw = D.target_window(ctx.db, ctx.p.profile_id, ctx.today, 14)
+    if not len(tw):
+        return {}
+    camp = base["cvr"].reindex(tw["campaign_id"]).fillna(0).to_numpy()
+    k = CVR_PRIOR_CLICKS
+    cvr = (tw["orders"].to_numpy() + k * camp) / (tw["clicks"].to_numpy() + k)
+    return dict(zip(tw["target_id"].astype(str), cvr))
+
+
+def _expected_orders(w: pd.DataFrame, base: pd.DataFrame,
+                     tcvr: dict[str, float] | None = None) -> tuple[float, float]:
     """Expected visible orders for the window's clicks, and what was observed."""
     w = w[w.campaign_id.isin(base.index)]
     if not len(w):
         return 0.0, 0.0
     cvr = base.loc[w.campaign_id, "cvr"].fillna(0).to_numpy()
+    if tcvr:
+        own = w["target_id"].astype(str).map(tcvr).to_numpy(dtype=float)
+        cvr = np.where(np.isnan(own), cvr, own)
     exp = (w["clicks"].to_numpy() * cvr * D.DEFAULT_HOUR_CVR[_hour_index(w)]
            * w["visible"].to_numpy()).sum()
     return float(exp), float(w["orders"].sum())
@@ -213,11 +233,12 @@ def watch_anomalies(ctx: Context) -> list[Decision]:
     # 1. conversion-rate crash (account-wide), judged over 3, 6 and 12 hours
     crash = None
     # recovered: the last 3 hours have enough data and convert near normal again
-    exp3, obs3 = _expected_orders(w12[hours >= end - timedelta(hours=3)], base)
+    tcvr = _target_cvr(ctx, base)
+    exp3, obs3 = _expected_orders(w12[hours >= end - timedelta(hours=3)], base, tcvr)
     recovered = exp3 >= RECOVER_MIN_EXPECTED and obs3 >= RECOVER_RATIO * exp3
     for h in CRASH_WINDOWS if not recovered else ():
         w = w12[hours >= end - timedelta(hours=h)]
-        exp, obs = _expected_orders(w, base)
+        exp, obs = _expected_orders(w, base, tcvr)
         if exp < CRASH_MIN_EXPECTED:
             continue
         p = poisson_cdf(obs, exp)
@@ -232,13 +253,18 @@ def watch_anomalies(ctx: Context) -> list[Decision]:
                f"{crash['window_hours']} hours, against about {crash['expected_orders']:.0f} "
                f"expected at this time of day (chance of bad luck: "
                f"{crash['p_value']:.1%}). Check the listings for a lost Buy Box, price "
-               f"change, suppressed listing or bad reviews. AdPilot is cutting bids one "
-               f"step at a time until conversions recover, then restores them.")
+               f"change, suppressed listing or bad reviews. If it is still there next hour, "
+               f"AdPilot cuts bids one step at a time until conversions recover, then "
+               f"restores them.")
         alerts.append(Alert("cvr_drop", ctx.p.profile_id, "critical",
                             "Conversion rate crashed", msg, crash))
+        was_open = any(a["kind"] == "cvr_drop" for a in open_alerts(ctx.db,
+                                                                      ctx.p.profile_id))
         w = w12[hours >= end - timedelta(hours=crash["window_hours"])]
         hit = w.groupby("campaign_id")["clicks"].sum()
-        tg = _live_targets(ctx, hit[hit > 0].index)
+        # first sighting: alert only; cut bids if it is still there next hour
+        confirmed = was_open or not CRASH_CONFIRM
+        tg = _live_targets(ctx, hit[hit > 0].index) if confirmed else pd.DataFrame()
         trig = (f"conversions crashed: {orders} from {crash['clicks']} "
                 f"clicks in {crash['window_hours']} hours vs ~{crash['expected_orders']:.0f} "
                 f"expected")

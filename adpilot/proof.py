@@ -127,6 +127,10 @@ class Arm:
         cols = ["ts", "profile_id", "campaign_id", "target_id", "query", "query_kind", "sku",
                 "impressions", "clicks", "cost", "orders", "units", "sales"]
         hf[cols].to_parquet(OUT / f"{self.name}_facts.parquet")
+        sl = pd.concat(self.market._hour_sales, ignore_index=True)
+        sl = sl[pd.to_datetime(sl["ts"]) >= pd.Timestamp(self.start)]
+        sl[["ts", "profile_id", "sku", "units", "sales"]].to_parquet(
+            OUT / f"{self.name}_sales.parquet")
         with self.db.connect() as cx:
             n = cx.execute(select(func.count()).select_from(S.audit_log)).scalar() \
                 if self.name == "adpilot" else len(self.human_log)
@@ -293,6 +297,11 @@ def report():
         f = pd.read_parquet(OUT / f"{arm}_facts.parquet")
         meta = json.loads((OUT / f"{arm}_meta.json").read_text())
         out[arm] = {**summarise(f), "changes": meta["changes"]}
+        sp = OUT / f"{arm}_sales.parquet"
+        if sp.exists():
+            tot = pd.read_parquet(sp)
+            out[arm]["total_sales"] = float(tot["sales"].sum())
+            out[arm]["tacos"] = out[arm]["spend"] / out[arm]["total_sales"]
         out[arm]["by_brand"] = {int(p): summarise(g) for p, g in f.groupby("profile_id")}
         d = f.assign(date=pd.to_datetime(f["ts"]).dt.date).groupby("date")[
             ["cost", "sales", "orders"]].sum().reset_index()

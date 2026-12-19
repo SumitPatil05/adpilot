@@ -114,7 +114,8 @@ def test_cvr_crash_at_2am_and_stock_out_handled_unattended(auto):
     auto.execute(ds)
 
     # conversion crash from 2 am: almost nobody shops before 8 am, so it is caught as soon
-    # as morning traffic gives enough evidence, with bids cut one capped step
+    # as morning traffic gives enough evidence; bids are cut one capped step once the
+    # next hour confirms it
     caught = None
     while auto.clock.now() < datetime(2026, 12, 19, 13):
         now, ds = auto.hour()
@@ -124,6 +125,10 @@ def test_cvr_crash_at_2am_and_stock_out_handled_unattended(auto):
     assert caught, "conversion crash not detected by 1 pm"
     alert = alerts(auto.db, "cvr_drop", VOLTRA)[0]
     assert alert["severity"] == "critical" and "expected" in alert["message"]
+    # first sighting is an alert only; bids are cut once it is confirmed an hour later
+    assert not [d for d in ds if d.module == "monitor" and d.action == "set_bid"]
+    auto.execute(ds)
+    _, ds = auto.hour()
     cuts = [d for d in ds if d.module == "monitor" and d.action == "set_bid"]
     assert cuts and all(d.profile_id == VOLTRA for d in cuts)
     assert all(d.proposed_value >= round(d.current_value * 0.8, 2) - 0.01 for d in cuts)
