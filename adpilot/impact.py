@@ -237,7 +237,8 @@ def weekly_report(db: Engine, profile_id: int, week_end: date, now: datetime) ->
     by_action = (imp.groupby("action")["verdict"].value_counts().unstack(fill_value=0)
                  .to_dict("index") if len(imp) else {})
     neg = imp[imp["action"] == "create_negative"] if len(imp) else imp
-    blocked = float(neg["blocked_spend_per_day"].sum()) if len(neg) else 0.0
+    blocked = float(neg["blocked_spend_per_day"].sum()) if len(neg) and \
+        "blocked_spend_per_day" in neg else 0.0
     judged = verdicts.get("helped", 0) + verdicts.get("hurt", 0) + verdicts.get("neutral", 0)
     o = ov.iloc[0].to_dict() if len(ov) else {"changes": 0, "reverted": 0, "edited": 0,
                                                "revert_rate": 0.0, "edit_rate": 0.0}

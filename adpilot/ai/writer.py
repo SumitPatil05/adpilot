@@ -136,8 +136,14 @@ def template_brief(f: dict) -> str:
     lines = [head]
     a = f["actions"]
     if a:
-        lines.append("AdPilot made " + ", ".join(f"{v} {s}" for s, v in sorted(a.items()))
-                     + " changes.")
+        n = a.get("executed", 0) + a.get("reverted", 0)
+        extra = []
+        if a.get("reverted"):
+            extra.append(f"people reverted {a['reverted']}")
+        if a.get("blocked"):
+            extra.append(f"hard limits blocked {a['blocked']} more")
+        lines.append(f"AdPilot made {n} change{'s' * (n != 1)}"
+                     + (f" ({', '.join(extra)})" if extra else "") + ".")
     else:
         lines.append("AdPilot made no changes.")
     if f["open_alerts"]:

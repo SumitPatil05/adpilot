@@ -240,9 +240,9 @@ def main():
         st.subheader("ACoS per day")
         acos_chart(daily)
 
-    tabs = st.tabs(["Team chat", "Audit log", "Impact", "Bulk edit", "Brands", "Campaigns", "Products",
-                    "Placements", "Search terms", "Goals and limits", "Decisions", "Rules",
-                    "Cost sheet"])
+    tabs = list(st.tabs(["Team chat", "Audit log", "Impact", "Bulk edit", "Brands",
+                         "Campaigns", "Products", "Placements", "Search terms",
+                         "Goals and limits", "Decisions", "Rules", "Cost sheet"]))
     with tabs.pop(0):
         chat_tab(eng, pids, accts, None if view.startswith("Agency") else name)
     with tabs.pop(0):
