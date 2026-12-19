@@ -179,6 +179,7 @@ inventory = Table(
     Column("observed_at", DateTime, primary_key=True),
     Column("sku", String, primary_key=True),
     Column("asin", String),
+    Column("product_name", String),
     Column("quantity", Integer, nullable=False),
 )
 

@@ -198,6 +198,8 @@ class Pipeline:
                 update_cols: list[str] | None = None, chunk: int = 5000) -> int:
         if not rows:
             return 0
+        # Postgres allows at most 65,535 bind parameters per statement
+        chunk = max(1, min(chunk, 60000 // max(len(rows[0]), 1)))
         with self.db.begin() as cx:
             for i in range(0, len(rows), chunk):
                 stmt = insert(table).values(rows[i:i + chunk])
@@ -541,6 +543,7 @@ class Pipeline:
         now = self.clock_now
         rows = [{"profile_id": account["profile_id"], "observed_at": now,
                  "sku": i["sellerSku"], "asin": i.get("asin"),
+                 "product_name": i.get("productName"),
                  "quantity": int(i["totalQuantity"])} for i in self.api.inventory(token)]
         return self._upsert(S.inventory, rows, ["profile_id", "observed_at", "sku"]), 0
 
