@@ -94,8 +94,33 @@ ceiling, protected campaigns, kill switch); a brand can only make limits stricte
   before a sale using last year's lift for the same sale, hourly pacing during it,
   cool-down after). Monitors win over routine optimisation on the same keyword.
 
-Decisions are stored as proposals in Phase B; Phase C adds the executor, audit log and
-one-click revert.
+## The agent (Phase C)
+
+- **Execution** (`adpilot/execute/executor.py`): after the engine, the worker executes every
+  open proposal through the Amazon Ads API. Each one is checked against the hard limits
+  again, in code, just before it is sent; a change that would break one is blocked and
+  logged, never sent. Every change, block, failure and revert is a row in `audit_log`
+  (before and after, trigger, reason, Amazon request id). Revert sends the reverse call;
+  after a person reverts or changes something, AdPilot leaves it alone for 7 days. A
+  change waits for its effect to show before AdPilot changes it again (bids 48 h,
+  budgets 20 h). The kill switch (global or per brand) blocks every change.
+- **Claude layer** (`adpilot/ai/`): the analyst answers questions with figures from tool
+  calls on the data (Claude tool use; an offline parser when there is no API key), and
+  the writer polishes explanations and briefs, keeping a rewrite only if every number
+  survives.
+- **Team chat** (`adpilot/chat/`, the dashboard's first tab): AdPilot posts after every cycle
+  in which it acted (each change with its reason and a Revert button), when an alert
+  opens or clears, and a morning brief per brand. Anyone can ask it questions. No
+  external chat app is connected for now.
+- **Impact** (`adpilot/impact.py`): each change is judged on equal windows before and after
+  it (up to 7 days, hour-matched) once its sales have settled, as helped, no clear
+  difference or hurt. Also revert and edit rates, and a weekly impact report per brand
+  (dashboard tab "Impact").
+- **Bulk edits and templates** (`adpilot/execute/bulk.py`, tab "Bulk edit"): change many
+  bids at once, or build a campaign set from a template (Exact + Broad launch with
+  cross-negatives, or brand defence). Both pass the same hard limits and audit log.
+- **Proof run** (`adpilot/proof.py`): a simulated month, AdPilot against a once-a-day
+  human baseline; see below.
 
 ## Build status
 
@@ -110,3 +135,10 @@ Phase B (decision engine)
 - [x] 6. Optimisers: bids, budgets, placements, dayparting
 - [x] 7. Search-term harvesting, negatives, custom rules
 - [x] 8. Monitors: anomalies, stock-aware, event mode
+
+Phase C (the agent)
+- [x] 9. Claude layer: analyst chat, explanations, history lookups
+- [x] 10. Execution, audit log, revert, kill switch
+- [x] 11. Internal team chat (instead of Slack/Teams for now)
+- [x] 12. Impact tracker, bulk edits, campaign templates, weekly impact report
+- [x] 13. 24x7 proof run

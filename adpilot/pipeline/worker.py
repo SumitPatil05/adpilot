@@ -13,9 +13,11 @@ import time
 import httpx
 
 from adpilot.amazon.client import AmazonAdsClient, StreamConsumer
+from adpilot.chat import TeamChat
 from adpilot.config import AmazonMode, get_settings
 from adpilot.engine.monitors import open_alerts as monitor_alerts
 from adpilot.engine.run import run_engine
+from adpilot.execute.executor import Executor
 from adpilot.pipeline.ingest import MockClock, Pipeline, SystemClock
 from adpilot.store.schema import create_all, make_engine
 
@@ -61,8 +63,14 @@ def main(argv=None):
         res = pipe.run_cycle()
         n += 1
         # the decision engine runs after every pull: optimisers, rules and monitors
-        ds = run_engine(pipe.db, pipe.clock.now())
+        now = pipe.clock.now()
+        ds = run_engine(pipe.db, now)
         acted = sum(d.status == "proposed" for d in ds)
+        done = Executor(pipe.db, pipe.api, refresh=pipe.sync_entities).execute_open(now)
+        TeamChat(pipe.db, api=pipe.api).after_cycle(now, done)
+        log.info("executed %d, blocked %d, failed %d",
+                 *(sum(o.status == s for o in done) for s in ("executed", "blocked",
+                                                               "failed")))
         for al in pipe.open_alerts():
             log.warning("FEED [%s] %s", al["severity"], al["message"])
         for al in monitor_alerts(pipe.db):

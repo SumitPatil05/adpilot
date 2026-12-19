@@ -331,6 +331,42 @@ monitor_alerts = Table(  # business alerts from the monitors (data-feed health i
     Column("resolved_at", DateTime),
 )
 
+audit_log = Table(  # one row per change AdPilot made, blocked, failed or reverted
+    "audit_log", metadata,
+    Column("id", BigInteger, primary_key=True, autoincrement=True),
+    Column("at", DateTime, nullable=False, index=True),  # account-local time
+    Column("profile_id", BigInteger, nullable=False, index=True),
+    Column("decision_id", BigInteger),
+    Column("entity_type", String, nullable=False),
+    Column("entity_id", String, nullable=False),
+    Column("campaign_id", String),
+    Column("label", String),  # keyword text, campaign name...
+    Column("action", String, nullable=False),  # set_bid ... or revert:set_bid
+    Column("before", JSONT),
+    Column("after", JSONT),
+    Column("status", String, nullable=False),  # executed | blocked | failed | reverted
+    Column("trigger", Text),
+    Column("reason", Text),  # the explanation shown to people
+    Column("evidence", JSONT),
+    Column("block_reason", Text),
+    Column("actor", String, nullable=False),  # agent | user:<name>
+    Column("api_request_id", String),
+    Column("reverts_audit_id", BigInteger),
+)
+
+chat_messages = Table(  # the internal team chat: AdPilot's posts and people's messages
+    "chat_messages", metadata,
+    Column("id", BigInteger, primary_key=True, autoincrement=True),
+    Column("at", DateTime, nullable=False, index=True),  # account-local time
+    Column("profile_id", BigInteger, index=True),  # None = agency-wide
+    Column("author", String, nullable=False),  # adpilot | user:<name>
+    Column("kind", String, nullable=False),  # actions | alert | brief | question | answer | revert
+    Column("text", Text, nullable=False),
+    Column("items", JSONT),  # actions: [{audit_id, line, status}] for one-tap revert
+    Column("ref", String),  # dedupe key, e.g. brief:<pid>:<day>, alert:<id>
+    UniqueConstraint("ref", name="uq_chat_ref"),
+)
+
 FACT_TABLES = {
     "spTargeting": fact_target_daily,
     "spSearchTerm": fact_search_term_daily,

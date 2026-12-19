@@ -198,6 +198,7 @@ def main():
         else:
             start, end = last - timedelta(days=n[preset] - 1), last
         compare = st.radio("Compare with", list(A.compare_periods(start, end)))
+        st.text_input("Your name (for the team chat)", key="user_name", value="Team")
         st.caption("Ranges end with the last complete day. Conversions take up to 3 days to "
                    "settle on Amazon, so the most recent days' sales still rise.")
 
@@ -239,8 +240,17 @@ def main():
         st.subheader("ACoS per day")
         acos_chart(daily)
 
-    tabs = st.tabs(["Brands", "Campaigns", "Products", "Placements", "Search terms",
-                    "Goals and limits", "Decisions", "Rules", "Cost sheet"])
+    tabs = st.tabs(["Team chat", "Audit log", "Impact", "Bulk edit", "Brands", "Campaigns", "Products",
+                    "Placements", "Search terms", "Goals and limits", "Decisions", "Rules",
+                    "Cost sheet"])
+    with tabs.pop(0):
+        chat_tab(eng, pids, accts, None if view.startswith("Agency") else name)
+    with tabs.pop(0):
+        audit_tab(eng, pids, accts)
+    with tabs.pop(0):
+        impact_tab(eng, pids, accts, today)
+    with tabs.pop(0):
+        bulk_tab(eng, pids, accts)
     ts_acc = A.total_sales_by_account(tot)
     with tabs[0]:
         acc = M.summarise(camp, ["profile_id", "account"], total_sales=ts_acc)
@@ -291,6 +301,161 @@ def main():
         rules_tab(eng, pids, accts)
     with tabs[8]:
         cost_sheet(eng, pids, accts)
+
+
+@st.cache_resource
+def amazon():
+    """The Amazon Ads connection, for reverts made from the dashboard."""
+    from adpilot.pipeline.worker import build
+    pipe, _ = build()
+    return pipe
+
+
+def chat_tab(eng, pids, accts, brand):
+    from adpilot.chat import TeamChat
+    pipe = amazon()
+    chat = TeamChat(eng, get_settings(), api=pipe.api, refresh=pipe.sync_entities)
+    names = dict(zip(accts["profile_id"], accts["name"]))
+    user = st.session_state.get("user_name") or "Team"
+    st.caption("AdPilot posts here after every change it makes, when an alert opens or "
+               "clears, and with a morning brief. Ask it anything about the accounts.")
+    box = st.container(height=560)
+    msgs = chat.messages(pids, limit=80)
+    action_ids = [i["audit_id"] for m in msgs for i in (m["items"] or [])]
+    reverted = chat.reverted_ids(action_ids)
+    with box:
+        if not msgs:
+            st.info("Nothing yet. AdPilot posts after its next cycle.")
+        for m in msgs:
+            mine = m["author"].startswith("user:")
+            who = m["author"].removeprefix("user:") if mine else "AdPilot"
+            with st.chat_message("user" if mine else "assistant"):
+                st.caption(f"{who} · {names.get(m['profile_id'], 'All brands')} · "
+                           f"{m['at']:%d %b %H:%M}")
+                st.markdown(m["text"].replace("\n", "  \n"))
+                items = m["items"] or []
+                if m["kind"] == "actions" and items:
+                    with st.expander(f"Show {len(items)} change{'s' * (len(items) != 1)}"):
+                        for it in items:
+                            left, right = st.columns([6, 1])
+                            done = it["audit_id"] in reverted
+                            left.markdown(("~~" + it["line"] + "~~ (reverted)") if done
+                                          else it["line"])
+                            if it["status"] == "executed" and not done and right.button(
+                                    "Revert", key=f"rv{m['id']}-{it['audit_id']}"):
+                                chat.revert(pipe.clock.now(), it["audit_id"], user)
+                                st.rerun()
+    q = st.chat_input("Ask AdPilot, e.g. 'Why did ACoS go up yesterday?'")
+    if q:
+        pid = pids[0] if brand else None
+        with st.spinner("Looking it up..."):
+            chat.ask(pipe.clock.now(), pid, user, q, brand=brand)
+        st.rerun()
+
+
+def audit_tab(eng, pids, accts):
+    from adpilot.chat import describe
+    from adpilot.execute.executor import audit_rows
+    rows = audit_rows(eng, pids, limit=1000)
+    if not rows:
+        st.info("AdPilot hasn't changed anything yet.")
+        return
+    names = dict(zip(accts["profile_id"], accts["name"]))
+    df = pd.DataFrame([{"When": r["at"], "Brand": names.get(r["profile_id"]),
+                        "Change": describe(r) if not r["action"].startswith("revert:")
+                        else "Undo: " + describe(r), "Status": r["status"],
+                        "By": "AdPilot" if r["actor"] == "agent" else
+                        r["actor"].removeprefix("user:"),
+                        "Amazon request id": r["api_request_id"]} for r in rows])
+    status = st.multiselect("Status", ["executed", "blocked", "failed", "reverted"],
+                            ["executed", "blocked", "failed", "reverted"])
+    st.dataframe(df[df["Status"].isin(status)], hide_index=True, width="stretch",
+                 column_config={"Change": st.column_config.TextColumn(width="large")})
+    st.caption("Every change AdPilot makes, blocks or reverts, newest first. Revert a change "
+               "from the team chat. The kill switch is under Goals and limits.")
+
+
+def impact_tab(eng, pids, accts, today):
+    """Weekly impact report per brand, and before/after for each change."""
+    from datetime import datetime
+
+    from adpilot.impact import action_impact, weekly_report
+    now = amazon().clock.now()
+    week_end = st.date_input("Week ending", today - timedelta(days=1), key="impact_week")
+    for pid in pids:
+        rep = weekly_report(eng, pid, week_end, now)
+        with st.container(border=True):
+            st.markdown(f"**{rep['brand']}**  \n" + rep["text"].split("\n", 1)[1]
+                        .replace("\n", "  \n"))
+            v = rep["verdicts"]
+            c1, c2, c3, c4 = st.columns(4)
+            c1.metric("Changes that helped", v.get("helped", 0))
+            c2.metric("Made no clear difference", v.get("neutral", 0))
+            c3.metric("Hurt", v.get("hurt", 0))
+            c4.metric("Reverted by people", f"{rep['revert_rate'] * 100:.1f}%")
+    st.caption("A change is judged on equal windows before and after it, up to 7 days each, "
+               "once its sales have settled (about 4 days after the change).")
+    s0 = datetime.combine(week_end - timedelta(days=6), datetime.min.time())
+    imp = action_impact(eng, now, pids, s0, s0 + timedelta(days=7))
+    if len(imp) and "acos_before" in imp:
+        names = dict(zip(accts["profile_id"], accts["name"]))
+        imp.insert(1, "Brand", imp.pop("profile_id").map(names))
+        cols = [c for c in ["at", "Brand", "label", "action", "before", "after", "verdict",
+                            "spend_before", "spend_after", "sales_before", "sales_after",
+                            "acos_before", "acos_after", "window_days"] if c in imp]
+        st.dataframe(imp[cols].astype({"before": str, "after": str}), hide_index=True,
+                     width="stretch")
+
+
+def bulk_tab(eng, pids, accts):
+    """Bulk bid changes and campaign templates (they pass the same hard limits)."""
+    from adpilot.execute.bulk import TEMPLATES, bulk_change, create_from_template
+    pipe = amazon()
+    user = st.session_state.get("user_name") or "Team"
+    names = dict(zip(accts["profile_id"], accts["name"]))
+    pid = st.selectbox("Brand", pids, format_func=names.get, key="bulk_brand")
+    e = S.entities
+    with eng.connect() as cx:
+        camps = dict(cx.execute(select(e.c.entity_id, e.c.name).where(
+            e.c.profile_id == pid, e.c.entity_type == "campaign",
+            e.c.state == "ENABLED")).all())
+    st.subheader("Change many bids at once")
+    cid = st.selectbox("Campaign", list(camps), format_func=camps.get, key="bulk_camp")
+    with eng.connect() as cx:
+        kws = cx.execute(select(e.c.entity_id, e.c.name, e.c.bid).where(
+            e.c.profile_id == pid, e.c.campaign_id == cid, e.c.entity_type == "keyword",
+            e.c.state == "ENABLED")).fetchall()
+    picked = st.multiselect("Keywords", [k.entity_id for k in kws],
+                            format_func=lambda i: next(f"{k.name} (₹{k.bid:.2f})" for k in kws
+                                                       if k.entity_id == i))
+    pct = st.slider("Change bids by (%)", -20, 20, -10)
+    if st.button("Apply bulk change", disabled=not picked):
+        out = bulk_change(eng, pipe.api, pid, user, pipe.clock.now(), "keyword", picked,
+                          "set_bid", pct=pct / 100, refresh=pipe.sync_entities)
+        ok = sum(o.status == "executed" for o in out)
+        st.success(f"{ok} of {len(out)} bids changed. Blocked or failed ones are in the "
+                   f"audit log with the reason.")
+    st.caption("Bulk edits pass the same hard limits as AdPilot, are written to the audit "
+               "log under your name, and AdPilot leaves those keywords alone for 7 days.")
+    st.subheader("New campaigns from a template")
+    tkey = st.selectbox("Template", list(TEMPLATES), format_func=lambda k: TEMPLATES[k].name)
+    st.caption(TEMPLATES[tkey].about)
+    with eng.connect() as cx:
+        skus = sorted({r[0] for r in cx.execute(select(S.inventory.c.sku).where(
+            S.inventory.c.profile_id == pid))})
+    sku = st.selectbox("Product (SKU)", skus)
+    words = st.text_area("Keywords, one per line")
+    c1, c2 = st.columns(2)
+    budget = c1.number_input("Daily budget (₹)", 100, 100000, 1000, 100)
+    bid = c2.number_input("Starting bid (₹)", 1.0, 500.0, 12.0, 1.0)
+    if st.button("Create campaigns", disabled=not (sku and words.strip())):
+        try:
+            made = create_from_template(eng, pipe.api, pid, user, pipe.clock.now(), tkey, sku,
+                                        words.splitlines(), budget, bid, names[pid])
+            pipe.sync_entities(pid)
+            st.success("Created " + ", ".join(m["name"] for m in made.values()) + ".")
+        except (ValueError, RuntimeError) as ex:
+            st.error(str(ex))
 
 
 def goals_tab(eng, pids):

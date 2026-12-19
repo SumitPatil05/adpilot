@@ -133,7 +133,9 @@ def create_app(**kwargs) -> FastAPI:
                 and st.random.random() < st.config["error_rate"]):
             return _err(st.random.choice([500, 503]), "INTERNAL_ERROR",
                         "Simulated server error")
-        return await call_next(request)
+        resp = await call_next(request)
+        resp.headers["x-amz-request-id"] = uuid.uuid4().hex.upper()[:20]
+        return resp
 
     def ads_auth(request: Request, need_scope: bool = True) -> int | None:
         h = request.headers
@@ -314,8 +316,21 @@ def create_app(**kwargs) -> FastAPI:
         return ent
 
     def _create(entity: str, item: dict, pid: int):
-        from .world import Keyword, NegativeKeyword, Target
+        from .world import AdGroup, Campaign, Keyword, NegativeKeyword, ProductAd, Target
         w = st.world
+        if entity == "campaigns":
+            name = str(item.get("name", "")).strip()
+            if not name or item.get("targetingType") != "MANUAL":
+                raise ValueError("name and targetingType MANUAL are required")
+            if any(c.name == name and c.profile_id == pid for c in w.campaigns.values()):
+                raise ValueError("a campaign with this name already exists")
+            b = float((item.get("budget") or {}).get("budget", 0))
+            if not 50 <= b <= 2_000_000:
+                raise ValueError("daily budget must be between 50 and 2000000 INR")
+            ent = Campaign(w.new_id(), pid, name, "MANUAL", _state(item.get("state", "ENABLED")),
+                           b, str(item.get("startDate") or st.market.now.date().isoformat()))
+            w.campaigns[ent.campaignId] = ent
+            return ent
         cid, agid = str(item.get("campaignId")), item.get("adGroupId")
         camp = w.campaigns.get(cid)
         if camp is None or camp.profile_id != pid:
@@ -325,6 +340,20 @@ def create_app(**kwargs) -> FastAPI:
             raise ValueError(f"adGroupId {agid} not found in campaign {cid}")
         state = _state(item.get("state", "ENABLED"))
         text = str(item.get("keywordText", "")).strip().lower()
+        if entity == "adGroups":
+            name = str(item.get("name", "")).strip() or "Ad group"
+            ent = AdGroup(w.new_id(), cid, name, state, _bid(item.get("defaultBid", 10)))
+            w.ad_groups[ent.adGroupId] = ent
+            return ent
+        if entity == "productAds":
+            sku = str(item.get("sku", ""))
+            brand = next((b for b in w.brands.values() if b.profile_id == pid), None)
+            prod = brand.products.get(sku) if brand else None
+            if not agid or prod is None:
+                raise ValueError("adGroupId and a sku of this seller are required")
+            ent = ProductAd(w.new_id(), cid, str(agid), sku, prod.asin, state)
+            w.product_ads[ent.adId] = ent
+            return ent
         if entity == "keywords":
             if not agid or not text:
                 raise ValueError("adGroupId and keywordText are required")

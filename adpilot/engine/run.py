@@ -1,7 +1,7 @@
 """Run the decision engine for every account and store what it decided."""
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from sqlalchemy.engine import Engine
 
@@ -34,9 +34,62 @@ def run_engine(db: Engine, now: datetime, global_limits: HardLimits | None = Non
             mine = []
         if any(fn in MONITORS for fn in modules):
             sync_alerts(db, policy.profile_id, now, ctx.alerts)
-        out += _resolve_conflicts(mine)
+        mine = _resolve_conflicts(mine)
+        mine = _respect_reverts(mine, db, policy.profile_id, now)
+        out += _cool_down(mine, db, policy.profile_id, now)
     DS.save(db, out, now)
     return out
+
+
+# After a change, wait for its effect to show in the data before changing it again.
+COOL_DOWN = {"set_bid": timedelta(hours=48), "set_budget": timedelta(hours=20),
+             "set_placement_top": timedelta(days=3), "set_daypart_schedule": timedelta(days=7),
+             "set_state": timedelta(hours=24)}
+
+
+def _cool_down(ds: list[DS.Decision], db, profile_id: int, now: datetime
+               ) -> list[DS.Decision]:
+    from sqlalchemy import and_, select
+
+    from adpilot.store import schema as S
+    t = S.decisions
+    since = now - max(COOL_DOWN.values())
+    with db.connect() as cx:
+        rows = cx.execute(select(t.c.entity_id, t.c.action, t.c.module, t.c.updated_at)
+                          .where(and_(t.c.profile_id == profile_id, t.c.status == "executed",
+                                      t.c.updated_at >= since))).all()
+    last: dict[tuple[str, str], tuple] = {}
+    for eid, act, module, at in rows:
+        if (eid, act) not in last or at > last[(eid, act)][1]:
+            last[(eid, act)] = (module, at)
+    for d in ds:
+        hit = last.get((str(d.entity_id), d.action))
+        wait = COOL_DOWN.get(d.action)
+        if d.status != "proposed" or not hit or not wait or d.module == MONITOR:
+            continue
+        module, at = hit
+        if now - at < wait:
+            d.status = "skipped"
+            d.proposed_value = None
+            d.skip_reason = (f"Changed {int((now - at).total_seconds() // 3600)} hours ago; "
+                             f"AdPilot waits {int(wait.total_seconds() // 3600)} hours for "
+                             f"the effect to show before changing it again.")
+    return ds
+
+
+def _respect_reverts(ds: list[DS.Decision], db, profile_id: int, now: datetime
+                     ) -> list[DS.Decision]:
+    """A person undid AdPilot's change or made their own: leave it alone for a week."""
+    from adpilot.execute.executor import recently_reverted
+    held = recently_reverted(db, profile_id, now)
+    for d in ds:
+        at = held.get((str(d.entity_id), d.action))
+        if at is not None and d.status == "proposed":
+            d.status = "skipped"
+            d.proposed_value = None
+            d.skip_reason = (f"A person reverted or changed this on {at:%d %b %H:%M}; "
+                             f"AdPilot leaves it alone for 7 days.")
+    return ds
 
 
 def _resolve_conflicts(ds: list[DS.Decision]) -> list[DS.Decision]:

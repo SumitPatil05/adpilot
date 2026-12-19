@@ -437,13 +437,13 @@ class Market:
                 self._queue(t, {**base, "dataset_id": "sp-traffic", "impressions":
                                 int(r.impressions), "clicks": int(r.clicks),
                                 "cost": round(float(r.cost), 2)})
-            if self._subscribed(pid, "sp-conversion") and r.orders > 0:
+            if self._subscribed(pid, "sp-conversion") and (r.orders > 0 or r.units > 0):
                 parts = [(0, r.orders - r.orders_d1 - r.orders_d3, r.units - r.units_d1
                           - r.units_d3, r.sales - r.sales_d1 - r.sales_d3),
                          (24, r.orders_d1, r.units_d1, r.sales_d1),
                          (72, r.orders_d3, r.units_d3, r.sales_d3)]
                 for delay, o, u, s in parts:
-                    if o > 0:
+                    if o > 0 or u > 0 or s > 0:
                         self._queue(t + timedelta(hours=delay + 1), {
                             **base, "dataset_id": "sp-conversion",
                             "attributed_conversions_7d": int(o),
