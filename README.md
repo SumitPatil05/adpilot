@@ -142,3 +142,23 @@ Phase C (the agent)
 - [x] 11. Internal team chat (instead of Slack/Teams for now)
 - [x] 12. Impact tracker, bulk edits, campaign templates, weekly impact report
 - [x] 13. 24x7 proof run
+
+## Proof run results (simulated month, 2026-12-19)
+
+Same simulated accounts and events for both arms; figures from the simulator's ground
+truth. AdPilot ran every hour; the human baseline reviewed reports once a day at 10 am.
+
+| | AdPilot | Human |
+|---|---|---|
+| Ad spend | ₹62.0 lakh | ₹38.9 lakh |
+| Ad sales | ₹535 lakh | ₹419 lakh |
+| Total sales (ad + organic) | ₹1,040 lakh | ₹917 lakh |
+| ACoS | 11.6% | 9.3% |
+| ROAS | 8.64 | 10.77 |
+| Wasted spend (terms that never sold) | ₹20,102 | ₹73,931 |
+
+AdPilot spent up to each brand's goal (all three stayed well inside their targets) and
+grew sales; the extra ₹23 lakh of spend returned ₹116 lakh of ad sales (ROAS 5.0 on the
+increment). The human stayed more efficient but grew less. Known gap: crash checks are
+account-wide, so a crash on a single product (the planted one) was not caught; one
+product has too few orders for a fast per-product check.
