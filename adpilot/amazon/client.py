@@ -41,6 +41,10 @@ ENTITY = {
 }
 
 
+class ReadOnlyError(RuntimeError):
+    """A write was attempted while writes to Amazon are switched off."""
+
+
 class AmazonAPIError(RuntimeError):
     def __init__(self, status: int, body: str, request_id: str | None = None):
         super().__init__(f"Amazon API error {status}: {body[:300]}")
@@ -84,11 +88,13 @@ class AmazonAdsClient:
     def _lwa_url(self) -> str:
         return REAL_LWA_URL if self.s.amazon_mode == "real" else LWA_PATH
 
-    def _refresh(self, tok: _Token, refresh_token: str):
+    def _refresh(self, tok: _Token, refresh_token: str, sp: bool = False):
+        cid, secret = self.s.amazon_client_id, self.s.amazon_client_secret
+        if sp and self.s.amazon_sp_client_id:
+            cid, secret = self.s.amazon_sp_client_id, self.s.amazon_sp_client_secret
         r = self.http.post(self._lwa_url(), data={
             "grant_type": "refresh_token", "refresh_token": refresh_token,
-            "client_id": self.s.amazon_client_id,
-            "client_secret": self.s.amazon_client_secret.get_secret_value()})
+            "client_id": cid, "client_secret": secret.get_secret_value()})
         if r.status_code != 200:
             raise AmazonAPIError(r.status_code, r.text)
         body = r.json()
@@ -113,7 +119,7 @@ class AmazonAdsClient:
             if sp_refresh_token:
                 tok = self._sp_tokens.setdefault(sp_refresh_token, _Token())
                 if not tok.valid():
-                    self._refresh(tok, sp_refresh_token)
+                    self._refresh(tok, sp_refresh_token, sp=True)
                 h = {"x-amz-access-token": tok.value}
             else:
                 h = self._ads_headers(profile_id)
@@ -155,7 +161,11 @@ class AmazonAdsClient:
 
     # -------------------------------------------------------------- profiles
     def list_profiles(self) -> list[dict]:
-        return self._request("GET", "/v2/profiles").json()
+        out = self._request("GET", "/v2/profiles").json()
+        if self.s.amazon_profile_ids:
+            keep = set(self.s.amazon_profile_ids)
+            out = [p for p in out if int(p["profileId"]) in keep]
+        return out
 
     # -------------------------------------------------- Sponsored Products v3
     def list_entities(self, profile_id: int, entity: str, filters: dict | None = None,
@@ -177,6 +187,8 @@ class AmazonAdsClient:
             body["nextToken"] = data["nextToken"]
 
     def _write(self, method: str, profile_id: int, entity: str, items: list[dict]) -> WriteResult:
+        if not self.s.writes_allowed:  # second lock, after the executor's own check
+            raise ReadOnlyError("writes to Amazon are switched off (ADPILOT_AMAZON_WRITES)")
         media, key = ENTITY[entity]
         mt = f"application/vnd.{media}.v3+json"
         success, errors, rid = [], [], None
@@ -305,8 +317,57 @@ class AmazonAdsClient:
         return r.json()["payload"]["inventorySummaries"]
 
 
+class SqsStreamConsumer:
+    """Reads Marketing Stream from the Amazon SQS queue the subscriptions deliver to.
+
+    Needs ``boto3`` and AWS credentials for the queue (the usual AWS environment
+    variables or profile). The first message for each subscription is a confirmation;
+    it is confirmed by opening its SubscribeURL, as Amazon's guide says."""
+
+    def __init__(self, queue_url: str, region: str, sqs=None, http: httpx.Client | None = None):
+        if sqs is None:
+            import boto3
+            sqs = boto3.client("sqs", region_name=region)
+        self.sqs, self.queue_url = sqs, queue_url
+        self.http = http or httpx.Client(timeout=30)
+        self.confirmed = 0
+
+    def receive(self, max_messages: int = 500, visibility_s: float = 60) -> list[tuple[str, dict]]:
+        out: list[tuple[str, dict]] = []
+        while len(out) < max_messages:
+            r = self.sqs.receive_message(QueueUrl=self.queue_url, MaxNumberOfMessages=10,
+                                         VisibilityTimeout=int(visibility_s),
+                                         WaitTimeSeconds=1 if not out else 0)
+            msgs = r.get("Messages", [])
+            if not msgs:
+                break
+            for m in msgs:
+                raw = json.loads(m["Body"])
+                inner = json.loads(raw["Message"]) if raw.get("Type") == "Notification" \
+                    else raw
+                if inner.get("Type") == "SubscriptionConfirmation" or \
+                        raw.get("Type") == "SubscriptionConfirmation":
+                    url = inner.get("SubscribeURL") or raw.get("SubscribeURL")
+                    if url and url.startswith("https://"):
+                        self.http.get(url).raise_for_status()
+                        self.confirmed += 1
+                    self.ack([m["ReceiptHandle"]])
+                    continue
+                out.append((m["ReceiptHandle"], inner))
+        return out
+
+    def ack(self, handles: list[str]) -> int:
+        n = 0
+        for i in range(0, len(handles), 10):
+            batch = [{"Id": str(j), "ReceiptHandle": h} for j, h in enumerate(handles[i:i + 10])]
+            r = self.sqs.delete_message_batch(QueueUrl=self.queue_url, Entries=batch)
+            n += len(r.get("Successful", []))
+        return n
+
+
 class StreamConsumer:
-    """Reads Marketing Stream messages from the queue (mock queue now, SQS later)."""
+    """Reads Marketing Stream messages from the mock's queue (``SqsStreamConsumer`` for
+    the real API)."""
 
     def __init__(self, http: httpx.Client):
         self.http = http

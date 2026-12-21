@@ -182,6 +182,9 @@ def plain_error(feed: str, e: Exception) -> str:
     return f"Unexpected error while fetching {what}: {e}"
 
 
+MOCK_STREAM_DESTINATION = "arn:aws:sqs:eu-west-1:000000000000:adpilot-stream"
+
+
 # ----------------------------------------------------------------- pipeline
 class Pipeline:
     def __init__(self, engine: Engine, client: AmazonAdsClient, clock,
@@ -241,13 +244,26 @@ class Pipeline:
             "seller_id": p["accountInfo"].get("id"),
             "marketplace_id": p["accountInfo"].get("marketplaceStringId"),
             "currency": p.get("currencyCode"), "timezone": p.get("timezone"),
-            "sp_refresh_token_ref": (f"mock-sp-refresh-{p['accountInfo']['name'].split()[0].lower()}"
-                                     if self.s.amazon_mode == "mock" else None),
+            "sp_refresh_token_ref": self._sp_ref(p),
             "active": True, "created_at": self.clock_now,
         } for p in profiles if p.get("countryCode") == "IN"]
         self._upsert(S.accounts, rows, ["profile_id"],
                      ["name", "seller_id", "marketplace_id", "currency", "timezone"])
         return rows
+
+    def _sp_ref(self, profile: dict) -> str | None:
+        """Where this account's Selling Partner token comes from. The database never holds
+        the real token: in real mode it says "settings" and the token stays in .env."""
+        if self.s.amazon_mode == "mock":
+            return f"mock-sp-refresh-{profile['accountInfo']['name'].split()[0].lower()}"
+        return "settings" if self.s.amazon_sp_refresh_token else None
+
+    def _sp_token(self, account: dict) -> str | None:
+        ref = account.get("sp_refresh_token_ref")
+        if ref == "settings":
+            t = self.s.amazon_sp_refresh_token
+            return t.get_secret_value() if t else None
+        return ref
 
     def accounts(self) -> list[dict]:
         with self.db.connect() as cx:
@@ -521,7 +537,7 @@ class Pipeline:
 
     # ------------------------------------------------- selling partner
     def pull_sales(self, account: dict, start: date, end: date):
-        token = account["sp_refresh_token_ref"]
+        token = self._sp_token(account)
         if not token:
             return 0, 0
         rows = []
@@ -537,7 +553,7 @@ class Pipeline:
         return self._upsert(S.sales_daily, rows, ["profile_id", "date", "sku"]), 0
 
     def pull_inventory(self, account: dict):
-        token = account["sp_refresh_token_ref"]
+        token = self._sp_token(account)
         if not token:
             return 0, 0
         now = self.clock_now
@@ -558,16 +574,19 @@ class Pipeline:
     def clock_now(self) -> datetime:
         return self._now if getattr(self, "_now", None) else self.clock.now()
 
-    def setup(self, destination: str = "arn:aws:sqs:eu-west-1:000000000000:adpilot-stream",
-              backfill_days: int = 730) -> None:
+    def setup(self, destination: str | None = None, backfill_days: int = 730) -> None:
         """First run: discover accounts, subscribe to Marketing Stream, load history."""
+        if destination is None:
+            destination = (MOCK_STREAM_DESTINATION if self.s.amazon_mode == "mock"
+                           else self.s.amazon_stream_destination_arn)
         self._now = self.clock.now()
         self._cycle_failures = []
         for a in self.discover_accounts():
             pid = a["profile_id"]
             self._run(pid, "entities", None, lambda pid=pid: self.sync_entities(pid))
-            self._run(pid, "stream:subscribe", None,
-                      lambda pid=pid: self.ensure_stream_subscriptions(pid, destination))
+            if destination:
+                self._run(pid, "stream:subscribe", None,
+                          lambda pid=pid: self.ensure_stream_subscriptions(pid, destination))
             if backfill_days:
                 self.backfill(pid, backfill_days)
             self._run(pid, "bid_recommendations", None,
@@ -626,7 +645,8 @@ class Pipeline:
             if not a.active:
                 continue
             since = (last_hour[pid] + timedelta(hours=1)) if pid in last_hour else a.created_at
-            if since and now - since > STREAM_STALE_AFTER:
+            # without a Marketing Stream queue (real API, reports only) there is no feed to watch
+            if self.consumer is not None and since and now - since > STREAM_STALE_AFTER:
                 hrs = (now - since).total_seconds() / 3600
                 found[(pid, "stream", "stale")] = (
                     "critical",

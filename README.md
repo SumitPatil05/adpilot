@@ -6,7 +6,7 @@ spend), acts on its own within hard limits, and explains and logs every change.
 
 Until Amazon partner access lands, AdPilot talks to a **mock Amazon Ads API** (a market
 simulator with the same endpoints, auth and limits). Switching to the real API is a
-configuration change. All data is synthetic, for fictional brands only.
+configuration change made by `python -m adpilot.connect login`, and it starts read-only. All data is synthetic, for fictional brands only.
 
 ## Quick start
 
@@ -75,6 +75,11 @@ guardrail (break-even ACoS, profit after ads). Data health alerts show at the to
 | `ADPILOT_MAX_BID_CHANGE_PCT` | `0.20` | Largest bid change in one step |
 | `ADPILOT_DAILY_SPEND_CEILING_PCT` | `1.10` | Daily spend may not exceed 110% of budget |
 | `ADPILOT_KILL_SWITCH` | `false` | Stop all changes; monitoring continues |
+| `ADPILOT_AMAZON_WRITES` | on for mock, **off for real** | Send changes to Amazon. Off = shadow mode |
+| `ADPILOT_AMAZON_PROFILE_IDS` | all India | Real API: only these accounts, e.g. `[1234567890]` |
+| `ADPILOT_AMAZON_STREAM_QUEUE_URL` | none | Real API: SQS queue for Marketing Stream (none = reports only) |
+| `ADPILOT_AMAZON_STREAM_DESTINATION_ARN` | none | Real API: that queue's ARN, used when subscribing |
+| `ADPILOT_AMAZON_SP_CLIENT_ID` / `_SECRET` / `_REFRESH_TOKEN` | none | Selling Partner API app, for total sales and stock (optional) |
 
 ## Decision engine
 
@@ -122,6 +127,40 @@ ceiling, protected campaigns, kill switch); a brand can only make limits stricte
 - **Proof run** (`adpilot/proof.py`): a simulated month, AdPilot against a once-a-day
   human baseline; see below.
 
+## Connecting the real Amazon Ads API (Phase D)
+
+Run this on your own computer once Amazon has approved API access. Your secrets go only
+into `.env` in this folder (readable by you alone, never committed).
+
+1. In the Amazon Ads console, open your Login with Amazon security profile and add
+   `https://amazon.com` under *Allowed Return URLs*.
+2. Create a separate database so live data never mixes with the demo:
+   `createdb -U adpilot adpilot_live`
+3. `python -m adpilot.connect login`: enter the client ID and secret, open the sign-in
+   link, allow access, paste back the address Amazon sends you to, and pick the India
+   account to test with.
+4. `python -m adpilot.connect check`: a read-only health check (sign-in, accounts,
+   campaign settings, one daily report, Marketing Stream, Selling Partner API, database).
+   The same checks run against the mock in the test suite, so a FAIL line means the real
+   API differs from what AdPilot expects. `ADPILOT_CONTRACT_REAL=1 pytest
+   tests/test_contract.py` runs them as a test.
+5. `python -m adpilot.pipeline.worker --setup` then `python -m adpilot.pipeline.worker`.
+
+**Shadow mode.** A real connection starts read-only: AdPilot pulls data, decides and
+writes every change it *would* make to the audit log and team chat ("Would do: ..."),
+with the same cool-downs as real changes, but sends nothing. Two separate locks enforce
+it (the executor, and the API client refuses any write). Review the shadow log for a few
+days, then set `ADPILOT_AMAZON_WRITES=true` in `.env` to let it act.
+
+**Optional extras.** Marketing Stream (hourly data, needed for the fastest monitors)
+needs an AWS SQS queue that Amazon can deliver to: set the queue URL and ARN, install
+`pip install -e .[live]` (boto3), and give the usual AWS credentials; the worker confirms
+the subscription itself. Without it AdPilot runs on daily reports. Total sales (TACoS)
+and stock levels need a Selling Partner API app; without it the ads data still works.
+
+AdPilot keeps Sponsored Products v3 and Reporting v3, which Amazon still supports. Ads
+API v1 and Amazon's MCP server are later options once they leave beta.
+
 ## Build status
 
 Phase A (foundation and data)
@@ -142,6 +181,11 @@ Phase C (the agent)
 - [x] 11. Internal team chat (instead of Slack/Teams for now)
 - [x] 12. Impact tracker, bulk edits, campaign templates, weekly impact report
 - [x] 13. 24x7 proof run
+
+Phase D (real Amazon Ads API)
+- [x] 14. Real-mode configuration, shadow mode, Marketing Stream over SQS, contract tests,
+  connect and health-check script
+- [ ] Live run: one real test account syncs and passes the health check (waiting for API access)
 
 ## Proof run results (simulated month, 2026-12-19)
 

@@ -17,6 +17,7 @@ dependencies = [
 
 [project.optional-dependencies]
 ai = ["anthropic>=0.40"]
+live = ["boto3>=1.35"]  # Marketing Stream from your SQS queue (real API)
 
 [dependency-groups]
 dev = ["pytest>=8", "ruff>=0.6"]

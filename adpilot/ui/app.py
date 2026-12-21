@@ -176,6 +176,10 @@ def main():
                 "`python -m adpilot.pipeline.worker --setup --cycles 1`.")
         return
     today = latest_day(eng)
+    if not get_settings().writes_allowed:
+        st.info("**Shadow mode:** AdPilot is connected read-only. It decides and logs what it "
+                "would change, but sends nothing to Amazon. Set ADPILOT_AMAZON_WRITES=true "
+                "to let it act.")
 
     with st.sidebar:
         st.title("AdPilot")
@@ -367,8 +371,8 @@ def audit_tab(eng, pids, accts):
                         "By": "AdPilot" if r["actor"] == "agent" else
                         r["actor"].removeprefix("user:"),
                         "Amazon request id": r["api_request_id"]} for r in rows])
-    status = st.multiselect("Status", ["executed", "blocked", "failed", "reverted"],
-                            ["executed", "blocked", "failed", "reverted"])
+    status = st.multiselect("Status", ["executed", "shadow", "blocked", "failed", "reverted"],
+                            ["executed", "shadow", "blocked", "failed", "reverted"])
     st.dataframe(df[df["Status"].isin(status)], hide_index=True, width="stretch",
                  column_config={"Change": st.column_config.TextColumn(width="large")})
     st.caption("Every change AdPilot makes, blocks or reverts, newest first. Revert a change "

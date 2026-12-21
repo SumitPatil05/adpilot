@@ -12,7 +12,7 @@ import time
 
 import httpx
 
-from adpilot.amazon.client import AmazonAdsClient, StreamConsumer
+from adpilot.amazon.client import AmazonAdsClient, SqsStreamConsumer, StreamConsumer
 from adpilot.chat import TeamChat
 from adpilot.config import AmazonMode, get_settings
 from adpilot.engine.monitors import open_alerts as monitor_alerts
@@ -33,8 +33,10 @@ def build(settings=None) -> tuple[Pipeline, MockClock | None]:
     if s.amazon_mode is AmazonMode.MOCK:
         clock = MockClock(http)
         return Pipeline(engine, client, clock, StreamConsumer(http), s), clock
-    # Real mode: Marketing Stream arrives via SQS; the SQS consumer is wired in Phase D.
-    return Pipeline(engine, client, SystemClock(), None, s), None
+    # Real mode: Marketing Stream arrives in your SQS queue; without one, reports only.
+    consumer = (SqsStreamConsumer(s.amazon_stream_queue_url, s.amazon_aws_region)
+                if s.amazon_stream_queue_url else None)
+    return Pipeline(engine, client, SystemClock(), consumer, s), None
 
 
 def main(argv=None):
@@ -68,8 +70,8 @@ def main(argv=None):
         acted = sum(d.status == "proposed" for d in ds)
         done = Executor(pipe.db, pipe.api, refresh=pipe.sync_entities).execute_open(now)
         TeamChat(pipe.db, api=pipe.api).after_cycle(now, done)
-        log.info("executed %d, blocked %d, failed %d",
-                 *(sum(o.status == s for o in done) for s in ("executed", "blocked",
+        log.info("executed %d, shadow %d, blocked %d, failed %d",
+                 *(sum(o.status == s for o in done) for s in ("executed", "shadow", "blocked",
                                                                "failed")))
         for al in pipe.open_alerts():
             log.warning("FEED [%s] %s", al["severity"], al["message"])

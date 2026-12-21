@@ -68,6 +68,20 @@ class Settings(BaseSettings):
     amazon_client_id: str = "adpilot-mock-client"
     amazon_client_secret: SecretStr = SecretStr("mock-secret")
     amazon_refresh_token: SecretStr = SecretStr("mock-refresh-token")
+    amazon_writes: bool | None = None
+    """Send changes to Amazon. Defaults to on with the mock and OFF with the real API, so
+    a first live connection is read-only ("shadow mode": AdPilot decides and explains,
+    but sends nothing) until this is set to true."""
+    amazon_profile_ids: list[int] = Field(default_factory=list)
+    """Real API: only these advertising profiles (empty = every India profile)."""
+    amazon_stream_queue_url: str | None = None
+    """Real API: the SQS queue Marketing Stream delivers to (empty = reports only)."""
+    amazon_stream_destination_arn: str | None = None
+    amazon_aws_region: str = "eu-west-1"
+    amazon_sp_client_id: str | None = None
+    """Real API: the Selling Partner API app (a separate registration from the Ads app)."""
+    amazon_sp_client_secret: SecretStr | None = None
+    amazon_sp_refresh_token: SecretStr | None = None
 
     ai_mode: AIMode = AIMode.OFFLINE
     anthropic_api_key: SecretStr | None = None
@@ -88,6 +102,12 @@ class Settings(BaseSettings):
             # Switching to the real API should be one setting; pick the India host for it.
             self.amazon_base_url = AMAZON_EU_HOST
         return self
+
+    @property
+    def writes_allowed(self) -> bool:
+        if self.amazon_writes is not None:
+            return self.amazon_writes
+        return self.amazon_mode is AmazonMode.MOCK
 
     @property
     def ai_enabled(self) -> bool:

@@ -49,11 +49,18 @@ def _num(v) -> float | None:
 
 
 class Executor:
-    def __init__(self, db: Engine, api, refresh=None, global_limits: HardLimits | None = None):
+    def __init__(self, db: Engine, api, refresh=None, global_limits: HardLimits | None = None,
+                 writes: bool | None = None):
         """``api``: an AmazonAdsClient. ``refresh(profile_id)``: re-sync entity state
-        after writes (the pipeline's ``sync_entities``)."""
+        after writes (the pipeline's ``sync_entities``). ``writes``: send changes to
+        Amazon (default from settings: on with the mock, off with the real API). With
+        writes off AdPilot runs in shadow mode: every check runs and every change is
+        logged as what it *would* have done, but nothing is sent."""
         self.db, self.api, self.refresh = db, api, refresh
         self.g = global_limits or get_settings().limits
+        api_settings = getattr(api, "s", None)
+        self.writes = writes if writes is not None else (
+            api_settings.writes_allowed if api_settings is not None else True)
 
     # ----------------------------------------------------------- execute
     def execute_open(self, now: datetime, actor: str = "agent",
@@ -154,6 +161,13 @@ class Executor:
             aid = self._audit(d, now, "blocked", actor, block_reason=why)
             self._set_status(d["id"], "blocked", now, why)
             return Outcome(d["id"], "blocked", why, aid)
+        if not self.writes and actor == "agent":
+            why = ("Shadow mode: AdPilot would make this change, but sending changes to "
+                   "Amazon is switched off.")
+            aid = self._audit(d, now, "shadow", actor, after=d["proposed_value"],
+                              block_reason=why)
+            self._set_status(d["id"], "shadow", now)
+            return Outcome(d["id"], "shadow", why, aid, d["profile_id"])
         try:
             res, after = self._apply(d)
         except Exception as e:  # noqa: BLE001  (API errors are logged, never raised)
@@ -294,7 +308,7 @@ class Executor:
         start = datetime.combine(day, datetime.min.time())
         with self.db.connect() as cx:
             return cx.execute(select(func.count()).where(and_(
-                a.c.profile_id == pid, a.c.status.in_(["executed", "reverted"]),
+                a.c.profile_id == pid, a.c.status.in_(["executed", "reverted", "shadow"]),
                 a.c.actor == "agent", a.c.at >= start))).scalar() or 0
 
     def _total_budget(self, pid: int) -> float:

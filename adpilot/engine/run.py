@@ -56,7 +56,8 @@ def _cool_down(ds: list[DS.Decision], db, profile_id: int, now: datetime
     since = now - max(COOL_DOWN.values())
     with db.connect() as cx:
         rows = cx.execute(select(t.c.entity_id, t.c.action, t.c.module, t.c.updated_at)
-                          .where(and_(t.c.profile_id == profile_id, t.c.status == "executed",
+                          .where(and_(t.c.profile_id == profile_id,
+                                      t.c.status.in_(["executed", "shadow"]),
                                       t.c.updated_at >= since))).all()
     last: dict[tuple[str, str], tuple] = {}
     for eid, act, module, at in rows:

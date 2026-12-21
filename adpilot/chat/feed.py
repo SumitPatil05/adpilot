@@ -55,6 +55,8 @@ def _what(r: dict) -> str:
 def describe(r: dict) -> str:
     """One chat line for an audit row."""
     line = _what(r)
+    if r["status"] == "shadow":
+        return f"Would do: {line}. {(r.get('reason') or '').strip()}".strip()
     if r["status"] == "blocked":
         return f"Blocked: {line}. {r['block_reason']}"
     if r["status"] == "failed":
@@ -118,8 +120,14 @@ class TeamChat:
             by_pid.setdefault(r["profile_id"], []).append(r)
         posted = []
         for pid, rs in by_pid.items():
-            n = {s: sum(r["status"] == s for r in rs) for s in ("executed", "blocked", "failed")}
-            parts = [f"{n['executed']} change{'s' if n['executed'] != 1 else ''}"]
+            n = {s: sum(r["status"] == s for r in rs)
+                 for s in ("executed", "blocked", "failed", "shadow")}
+            if n["shadow"]:
+                s = "s" if n["shadow"] != 1 else ""
+                parts = [(f"{n['shadow']} change{s} it would have made "
+                          "(shadow mode: nothing was sent to Amazon)")]
+            else:
+                parts = [f"{n['executed']} change{'s' if n['executed'] != 1 else ''}"]
             if n["blocked"]:
                 parts.append(f"{n['blocked']} blocked by your hard limits")
             if n["failed"]:
@@ -127,7 +135,8 @@ class TeamChat:
             items = [{"audit_id": r["id"], "status": r["status"], "line": describe(r)}
                      for r in rs[:MAX_LINES]]
             more = len(rs) - len(items)
-            text = f"AdPilot made {', '.join(parts)} at {now:%H:%M}."
+            verb = "AdPilot found" if n["shadow"] else "AdPilot made"
+            text = f"{verb} {', '.join(parts)} at {now:%H:%M}."
             if more > 0:
                 text += f" The audit log has the other {more}."
             if waiting.get(pid):
