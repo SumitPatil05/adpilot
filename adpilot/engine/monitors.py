@@ -194,7 +194,8 @@ def _cut_bids(ctx: Context, targets: pd.DataFrame, kind: str, trigger: str, effe
               evidence: dict, pct: float | None = None) -> list[Decision]:
     """One capped step down on each target (skipping ones cut recently)."""
     out = []
-    recent = set(_decisions_since(ctx, ctx.now - CUT_COOLDOWN, ("executed", "shadow"))
+    recent = set(_decisions_since(ctx, ctx.now - CUT_COOLDOWN,
+                                  getattr(ctx, "made", ("executed",)))
                  .entity_id) if len(
         targets) else set()
     step = min(pct or ctx.lim.max_bid_change_pct, ctx.lim.max_bid_change_pct)

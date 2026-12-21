@@ -18,11 +18,19 @@ ALL_MODULES = OPTIMISERS + TARGETING + MONITORS
 
 
 def run_engine(db: Engine, now: datetime, global_limits: HardLimits | None = None,
-               modules=ALL_MODULES) -> list[DS.Decision]:
+               modules=ALL_MODULES, shadow: bool | None = None) -> list[DS.Decision]:
+    """``shadow``: writes to Amazon are off, so changes logged in shadow mode count as made
+    (cool-downs, no repeats). Once writes are on they are ignored and the real account is
+    what counts. Defaults to the settings."""
+    if shadow is None:
+        from adpilot.config import get_settings
+        shadow = not get_settings().writes_allowed
+    made = ("executed", "shadow") if shadow else ("executed",)
     out: list[DS.Decision] = []
     for policy in load_account_policies(db, global_limits).values():
         ctx = Context(db, policy, now)
         ctx.alerts = []
+        ctx.made = made
         mine: list[DS.Decision] = []
         for fn in modules:
             if policy.limits.kill_switch and fn not in MONITORS:
@@ -36,7 +44,7 @@ def run_engine(db: Engine, now: datetime, global_limits: HardLimits | None = Non
             sync_alerts(db, policy.profile_id, now, ctx.alerts)
         mine = _resolve_conflicts(mine)
         mine = _respect_reverts(mine, db, policy.profile_id, now)
-        out += _cool_down(mine, db, policy.profile_id, now)
+        out += _cool_down(mine, db, policy.profile_id, now, made)
     DS.save(db, out, now)
     return out
 
@@ -47,8 +55,8 @@ COOL_DOWN = {"set_bid": timedelta(hours=48), "set_budget": timedelta(hours=20),
              "set_state": timedelta(hours=24)}
 
 
-def _cool_down(ds: list[DS.Decision], db, profile_id: int, now: datetime
-               ) -> list[DS.Decision]:
+def _cool_down(ds: list[DS.Decision], db, profile_id: int, now: datetime,
+               made=("executed",)) -> list[DS.Decision]:
     from sqlalchemy import and_, select
 
     from adpilot.store import schema as S
@@ -57,13 +65,23 @@ def _cool_down(ds: list[DS.Decision], db, profile_id: int, now: datetime
     with db.connect() as cx:
         rows = cx.execute(select(t.c.entity_id, t.c.action, t.c.module, t.c.updated_at)
                           .where(and_(t.c.profile_id == profile_id,
-                                      t.c.status.in_(["executed", "shadow"]),
+                                      t.c.status.in_(list(made)),
                                       t.c.updated_at >= since))).all()
+        # In shadow mode a "created" keyword or negative never appears in the account, so
+        # without this the same creation would be proposed again every hour.
+        shadow_made = set(cx.execute(select(t.c.entity_id, t.c.action).where(and_(
+            t.c.profile_id == profile_id, t.c.status == "shadow",
+            t.c.action.like("create_%")))).all()) if "shadow" in made else set()
     last: dict[tuple[str, str], tuple] = {}
     for eid, act, module, at in rows:
         if (eid, act) not in last or at > last[(eid, act)][1]:
             last[(eid, act)] = (module, at)
     for d in ds:
+        if d.status == "proposed" and (str(d.entity_id), d.action) in shadow_made:
+            d.status = "skipped"
+            d.proposed_value = None
+            d.skip_reason = "Already logged in shadow mode (not created in the account)."
+            continue
         hit = last.get((str(d.entity_id), d.action))
         wait = COOL_DOWN.get(d.action)
         if d.status != "proposed" or not hit or not wait or d.module == MONITOR:

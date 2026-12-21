@@ -39,12 +39,13 @@ class Autopilot:
         self.pipe.setup(backfill_days=120)
         seed_demo_goals(eng)
         self.log: list[tuple[datetime, list]] = []
+        self.shadow = False
 
     def hour(self):
         self.clock.advance(1)
         self.pipe.run_cycle()
         now = self.clock.now()
-        ds = run_engine(self.db, now, LIM)
+        ds = run_engine(self.db, now, LIM, shadow=self.shadow)
         self.log.append((now, ds))
         return now, ds
 

@@ -149,7 +149,11 @@ def check(report: bool = True, say=print) -> bool:
         say("Note: ADPILOT_AMAZON_MODE is not 'real', so this checks the mock API.")
     api = AmazonAdsClient(s, http=httpx.Client(base_url=s.amazon_base_url, timeout=60))
     say(f"Checking {s.amazon_base_url} (read-only, nothing is changed)...\n")
-    checks = run_checks(api, s, report=report)
+    today = None
+    if s.amazon_mode == "mock":  # the simulator keeps its own clock
+        from adpilot.pipeline.ingest import MockClock
+        today = MockClock(api.http).now().date()
+    checks = run_checks(api, s, today=today, report=report)
     try:
         from sqlalchemy import text
 

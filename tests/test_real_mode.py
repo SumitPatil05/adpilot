@@ -44,6 +44,7 @@ def shadow(engine):  # noqa: F811
     a = Autopilot(engine)
     a.exe = Executor(engine, a.client, refresh=a.pipe.sync_entities, global_limits=LIM,
                      writes=False)
+    a.shadow = True
     return a
 
 
@@ -70,6 +71,12 @@ def test_shadow_mode_decides_and_logs_but_changes_nothing(shadow):
     _, ds2 = a.hour()
     again = [d for d in ds2 if d.label == "smartwatch for men (exact)" and d.module == "bids"]
     assert not again or again[0].status == "skipped"
+    # new keywords and negatives aren't proposed again either, though they never got made
+    made = {(r["entity_id"], r["action"]) for r in audit_rows(a.db, limit=None)
+            if r["action"].startswith("create_")}
+    assert made
+    redo = [d for d in ds2 if d.status == "proposed" and (str(d.entity_id), d.action) in made]
+    assert not redo, [d.label for d in redo]
 
 
 def test_team_chat_says_nothing_was_sent(shadow):
@@ -142,3 +149,26 @@ def test_sp_token_stays_in_settings(engine):  # noqa: F811
     assert p._sp_token({"sp_refresh_token_ref": ref}) == "Atzr|secret"
     none = Settings(_env_file=None, amazon_mode=AmazonMode.REAL)
     assert Pipeline(engine, None, None, None, none)._sp_ref({}) is None
+
+
+def test_switching_writes_on_ignores_the_shadow_log(shadow):
+    a = shadow
+    now, _ = a.hour()
+    a.exe.execute_open(now)
+    logged = {(r["entity_id"], r["action"]) for r in audit_rows(a.db, limit=None)}
+    # writes switched on: the same changes are now really made, not held back
+    a.shadow, a.exe.writes = False, True
+    now, _ = a.hour()
+    done = a.exe.execute_open(now)
+    real = {(r["entity_id"], r["action"]) for r in audit_rows(a.db, limit=None)
+            if r["status"] == "executed"}
+    assert len(real & logged) > 20
+    assert kw(a, "smartwatch for men").bid < before_bid(a)
+    assert any(o.status == "executed" for o in done)
+
+
+def before_bid(a):
+    with a.db.connect() as cx:
+        return float(cx.execute(select(S.audit_log.c.before).where(
+            S.audit_log.c.label == "smartwatch for men (exact)",
+            S.audit_log.c.status == "shadow")).scalars().first())

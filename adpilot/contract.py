@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
+from zoneinfo import ZoneInfo
 
 from adpilot.amazon.client import AmazonAdsClient
 from adpilot.config import Settings
@@ -89,7 +90,9 @@ def run_checks(api: AmazonAdsClient, s: Settings, today: date | None = None,
 
     if report:
         def one_report():
-            day = (today or datetime.now().date()) - timedelta(days=1)
+            # "yesterday" in the account's own time zone, which is how Amazon dates reports
+            tz = ZoneInfo(p0.get("timezone") or "Asia/Kolkata")
+            day = (today or datetime.now(tz).date()) - timedelta(days=1)
             group_by, extra = REPORTS["spCampaigns"]
             rows = api.get_report(pid, "spCampaigns", day, day, ["date", *extra, *METRICS],
                                   group_by)
