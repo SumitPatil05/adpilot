@@ -162,7 +162,8 @@ def validate_stream_message(m: dict) -> str | None:
 def plain_error(feed: str, e: Exception) -> str:
     """Turn an API failure into a sentence a marketer understands."""
     what = {"entities": "campaign settings", "stream": "the hourly Marketing Stream feed",
-            "sales": "total sales from Seller Central", "inventory": "stock levels"}.get(
+            "sales": "total sales from Seller Central", "inventory": "stock levels",
+            "listings": "listing status and Buy Box"}.get(
         feed, f"the {feed.split(':')[-1]} report")
     if isinstance(e, AmazonAPIError):
         if e.status in (401, 403):
@@ -563,6 +564,36 @@ class Pipeline:
                  "quantity": int(i["totalQuantity"])} for i in self.api.inventory(token)]
         return self._upsert(S.inventory, rows, ["profile_id", "observed_at", "sku"]), 0
 
+    def pull_listings(self, account: dict):
+        """Listing health and Buy Box for every product, from the Selling Partner API."""
+        token = self._sp_token(account)
+        if not token or not account.get("seller_id"):
+            return 0, 0
+        items = self.api.listings(token, account["seller_id"])
+        asins = {}
+        for it in items:
+            sm = next((x for x in it.get("summaries", [])
+                       if x.get("marketplaceId") == "A21TJRUUN4KGV"), None)
+            if sm and sm.get("asin"):
+                asins[it["sku"]] = sm["asin"]
+        offers = self.api.featured_offers(token, sorted(set(asins.values()))) if asins else {}
+        now, rows = self.clock_now, []
+        for it in items:
+            sm = next((x for x in it.get("summaries", [])
+                       if x.get("marketplaceId") == "A21TJRUUN4KGV"), {})
+            asin = asins.get(it["sku"])
+            off = offers.get(asin) if asin else None
+            errors = [{"code": i.get("code"), "message": i.get("message")}
+                      for i in it.get("issues", []) if i.get("severity") == "ERROR"]
+            rows.append({"profile_id": account["profile_id"], "observed_at": now,
+                         "sku": it["sku"], "asin": asin,
+                         "buyable": "BUYABLE" in (sm.get("status") or []), "issues": errors,
+                         "has_buy_box": (off["seller_id"] == account["seller_id"]) if off
+                         else None,
+                         "featured_seller": off["seller_id"] if off else None,
+                         "featured_price": off["price"] if off else None})
+        return self._upsert(S.listing_status, rows, ["profile_id", "observed_at", "sku"]), 0
+
     def _skus(self, profile_id: int) -> list[str]:
         with self.db.connect() as cx:
             return sorted(set(cx.execute(select(S.entities.c.name).where(and_(
@@ -610,6 +641,7 @@ class Pipeline:
                 self._run(pid, "bid_recommendations", None,
                           lambda pid=pid: self.pull_bid_recommendations(pid))
             self._run(pid, "inventory", None, lambda a=a: self.pull_inventory(a))
+            self._run(pid, "listings", None, lambda a=a: self.pull_listings(a))
         alerts = self.health_check()
         self._now = None
         return {"at": today.isoformat(), "alerts_open": alerts}

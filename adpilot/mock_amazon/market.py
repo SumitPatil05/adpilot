@@ -48,12 +48,16 @@ SETTLE = (0.6, 0.3, 0.1)  # conversion share reported at +0 h, +24 h, +72 h
 @dataclass
 class Scenario:
     name: str  # cvr_crash | bid_war | stock_out | impressions_drop | sale_event
+    #            | buy_box_lost | listing_suppressed (both per SKU)
     params: dict = field(default_factory=dict)
     start: datetime | None = None
     end: datetime | None = None
 
     def active(self, t: datetime) -> bool:
         return (self.start is None or t >= self.start) and (self.end is None or t < self.end)
+
+
+BUY_BOX_LOST_SHARE = 0.15  # share of sales the seller keeps after losing the Buy Box
 
 
 def _sig(x):
@@ -333,6 +337,25 @@ class Market:
         self._facts_cache = self._sales_cache = None
         return produced
 
+    def _listing_scenario(self, sku: str, t: datetime | None = None) -> Scenario | None:
+        t = t or self.now
+        for sc in self.scenarios.values():
+            if sc.name in ("buy_box_lost", "listing_suppressed") and sc.active(t) \
+                    and sc.params.get("sku") == sku:
+                return sc
+        return None
+
+    def listing_issue(self, sku: str, t: datetime | None = None) -> str | None:
+        """'buy_box_lost', 'listing_suppressed' or None (Selling Partner API view)."""
+        sc = self._listing_scenario(sku, t)
+        return sc.name if sc else None
+
+    def buy_box_share(self, sku: str, t: datetime | None = None) -> float:
+        sc = self._listing_scenario(sku, t)
+        if sc and sc.name == "buy_box_lost":
+            return sc.params.get("factor", BUY_BOX_LOST_SHARE)
+        return 1.0
+
     def _scenario_effects(self, t: datetime):
         """Per-query multipliers for traffic, CVR and competitor bids from active scenarios."""
         qs = self.world.queries
@@ -366,9 +389,10 @@ class Market:
                 p.stock, p.restock_paused = 0, True
         searches, comp, ctr, cvr, lift, ispt = self._query_arrays()
         arr = self._serving_arrays()
-        # products out of stock do not serve
+        # products out of stock, with a suppressed listing or without the Buy Box do not
+        # serve: Amazon shows Sponsored Products only for the featured offer
         for i, sku in enumerate(arr["sku"]):
-            if sku is not None and w.product(sku).stock <= 0:
+            if sku is not None and (w.product(sku).stock <= 0 or self.listing_issue(sku, t)):
                 arr["served"][i] = False
         seas_t, seas_c = self._season(t.date())
         sc_t, sc_c, sc_comp = self._scenario_effects(t)
@@ -400,11 +424,13 @@ class Market:
         ad_units = facts.groupby("sku")["units"].sum()
         for b in self.world.brands.values():
             for p in b.products.values():
-                if p.stock <= 0:
+                issue = self.listing_issue(p.sku, t)
+                if p.stock <= 0 or issue == "listing_suppressed":
                     org = 0
                 else:
+                    share = self.buy_box_share(p.sku, t)
                     org = int(self.rng.poisson(p.base_organic_units * traffic * cvr_mult
-                                               * HOUR_WEIGHTS[t.hour]))
+                                               * HOUR_WEIGHTS[t.hour] * share))
                 ads = int(ad_units.get(p.sku, 0))
                 units = min(org + ads, max(p.stock, 0))
                 p.stock -= units

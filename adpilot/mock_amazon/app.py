@@ -8,7 +8,9 @@ Paths, headers, content types, request and response bodies follow the real APIs:
 * Reporting v3          POST /reporting/reports, GET /reporting/reports/{id}
 * Marketing Stream      POST/GET /streams/subscriptions (delivery is an SQS-like queue
                         under /_mock/stream, standing in for Amazon's push to SQS)
-* Selling Partner API   GET /sales/v1/orderMetrics, GET /fba/inventory/v1/summaries
+* Selling Partner API   GET /sales/v1/orderMetrics, GET /fba/inventory/v1/summaries,
+                        GET /listings/2021-08-01/items/{sellerId} (searchListingsItems),
+                        POST /batches/products/pricing/2022-05-01/items/competitiveSummary
 
 Anything under ``/_mock`` exists only in the simulator (clock, scenarios, fault
 injection, history backfill) and is never called by AdPilot's production code
@@ -715,6 +717,82 @@ def create_app(**kwargs) -> FastAPI:
                                             "granularityId": granularityId},
                             "inventorySummaries": summaries}}
 
+    @app.get("/listings/2021-08-01/items/{seller_id}")
+    def search_listings(request: Request, seller_id: str, marketplaceIds: str,
+                        includedData: str = "summaries", pageSize: int = 10,
+                        pageToken: str | None = None):
+        brand = sp_auth(request)
+        if seller_id != brand.seller_id:
+            raise HTTPException(403, "Access to requested resource is denied.")
+        if MARKETPLACE_ID not in marketplaceIds.split(","):
+            raise HTTPException(400, "Unsupported marketplace")
+        if not 1 <= pageSize <= 20:
+            raise HTTPException(400, "pageSize must be between 1 and 20")
+        inc = set(includedData.split(","))
+        prods = sorted(brand.products.values(), key=lambda p: p.sku)
+        start = int(pageToken or 0)
+        page = prods[start:start + pageSize]
+        items = []
+        for p in page:
+            issue = st.market.listing_issue(p.sku)
+            it: dict = {"sku": p.sku}
+            if "summaries" in inc:
+                status = [] if issue == "listing_suppressed" else ["BUYABLE", "DISCOVERABLE"]
+                if p.stock <= 0 and status:
+                    status = ["DISCOVERABLE"]
+                it["summaries"] = [{
+                    "marketplaceId": MARKETPLACE_ID, "asin": p.asin, "productType": "PRODUCT",
+                    "conditionType": "new_new", "status": status, "itemName": p.title,
+                    "createdDate": "2024-01-01T00:00:00Z",
+                    "lastUpdatedDate": st.market.now.strftime("%Y-%m-%dT%H:%M:%SZ")}]
+            if "issues" in inc:
+                it["issues"] = ([{
+                    "code": "18027", "severity": "ERROR", "categories": ["INVALID_IMAGE"],
+                    "message": "The main image does not meet image requirements, so the "
+                               "listing is not shown to customers.",
+                    "enforcements": {"actions": [{"action": "SEARCH_SUPPRESSED"}],
+                                     "exemption": {"status": "NOT_EXEMPT"}},
+                    "marketplaceIds": [MARKETPLACE_ID]}]
+                    if issue == "listing_suppressed" else [])
+            items.append(it)
+        out = {"numberOfResults": len(prods), "items": items}
+        if start + pageSize < len(prods):
+            out["pagination"] = {"nextToken": str(start + pageSize)}
+        return out
+
+    @app.post("/batches/products/pricing/2022-05-01/items/competitiveSummary")
+    def competitive_summary(request: Request, body: dict = Body(...)):
+        sp_auth(request)
+        reqs = body.get("requests") or []
+        if not 1 <= len(reqs) <= 20:
+            raise HTTPException(400, "requests must hold 1 to 20 items")
+        by_asin = {p.asin: p for b in st.world.brands.values() for p in b.products.values()}
+        out = []
+        for r in reqs:
+            p = by_asin.get(r.get("asin"))
+            if p is None or r.get("marketplaceId") != MARKETPLACE_ID:
+                out.append({"status": {"statusCode": 404}, "body": {"errors": [{
+                    "code": "NOT_FOUND", "message": "Item not found"}]}})
+                continue
+            owner = next(b for b in st.world.brands.values() if p.sku in b.products)
+            issue = st.market.listing_issue(p.sku)
+            if issue == "listing_suppressed" or p.stock <= 0:
+                featured = []
+            else:
+                winner = (owner.seller_id if issue != "buy_box_lost"
+                          else "A3RESELLER0MOCK")
+                price = p.price if winner == owner.seller_id else round(p.price * 0.93)
+                featured = [{"buyingOptionType": "New", "segmentedFeaturedOffers": [{
+                    "sellerId": winner, "condition": "New", "fulfillmentType": "AFN",
+                    "listingPrice": {"amount": price, "currencyCode": CURRENCY},
+                    "featuredOfferSegments": [{"customerMembership": m, "segmentDetails": {
+                        "glanceViewWeightPercentage": w}} for m, w in (("PRIME", 70),
+                                                                        ("NON_PRIME", 30))]}]}]
+            out.append({"status": {"statusCode": 200}, "body": {
+                "asin": p.asin, "marketplaceId": MARKETPLACE_ID,
+                "featuredBuyingOptions": featured}})
+        return {"responses": out}
+
     # ------------------------------------------------------ simulator admin
     @app.get("/_mock/state")
     def state():
@@ -741,7 +819,8 @@ def create_app(**kwargs) -> FastAPI:
     @app.post("/_mock/scenarios")
     def scenario(body: dict = Body(...)):
         name = body.get("name")
-        if name not in ("cvr_crash", "bid_war", "stock_out", "impressions_drop", "sale_event"):
+        if name not in ("cvr_crash", "bid_war", "stock_out", "impressions_drop", "sale_event",
+                        "buy_box_lost", "listing_suppressed"):
             raise HTTPException(400, "unknown scenario")
         sid = body.get("id") or f"{name}-{len(st.market.scenarios) + 1}"
         start = body.get("start")

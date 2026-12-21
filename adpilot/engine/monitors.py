@@ -52,6 +52,7 @@ RESUME_COVER_DAYS = 3.0
 VELOCITY_DAYS = 7
 EVENT_RAMP_DAYS = 3  # start raising budgets this many days before a sale
 EVENT_COOL_DAYS = 3
+LISTING_STALE = timedelta(hours=3)  # ignore listing data older than this
 
 
 # ------------------------------------------------------------------ helpers
@@ -456,9 +457,68 @@ def _out_of_stock_campaigns(ctx: Context) -> set[str]:
     ads = _sku_ads(ctx)
     if not len(cov) or not len(ads):
         return set()
-    zero = set(cov[cov.quantity <= 0].sku)
+    zero = set(cov[cov.quantity <= 0].sku) | set(listing_problems(ctx))
     camp = ads.groupby("campaign_id")["sku"].agg(set)
     return {c for c, skus in camp.items() if skus <= zero}
+
+
+# ------------------------------------------------------------------ listings
+def latest_listings(ctx: Context) -> pd.DataFrame:
+    t = S.listing_status
+    with ctx.db.connect() as cx:
+        last = cx.execute(select(func.max(t.c.observed_at)).where(
+            t.c.profile_id == ctx.p.profile_id)).scalar()
+        if last is None or ctx.now - last > LISTING_STALE:
+            return pd.DataFrame()
+        return pd.DataFrame([dict(r._mapping) for r in cx.execute(select(t).where(and_(
+            t.c.profile_id == ctx.p.profile_id, t.c.observed_at == last)))])
+
+
+def listing_problems(ctx: Context) -> dict[str, dict]:
+    """SKUs whose ads cannot serve right now because of the listing itself:
+    {sku: {"kind": "listing_suppressed" | "buy_box_lost", ...}}. Out of stock is
+    handled by the stock monitor."""
+    df = latest_listings(ctx)
+    out: dict[str, dict] = {}
+    for r in df.itertuples(index=False) if len(df) else ():
+        if not r.buyable and r.issues:
+            out[r.sku] = {"kind": "listing_suppressed", "asin": r.asin,
+                          "issues": r.issues}
+        elif r.buyable and r.has_buy_box is False:
+            out[r.sku] = {"kind": "buy_box_lost", "asin": r.asin,
+                          "seller": r.featured_seller,
+                          "price": float(r.featured_price) if r.featured_price is not None
+                          else None}
+    return out
+
+
+def watch_listings(ctx: Context) -> list[Decision]:
+    """Buy Box loss and suppressed listings, straight from the Selling Partner API.
+
+    Amazon shows Sponsored Products ads only for the featured offer, so either one stops
+    a product's ads and most of its sales at once. A drop in conversions alone takes many
+    hours to tell apart from bad luck on one product; the listing check sees it within the
+    hour. Nothing in the ads can fix it, so AdPilot tells a person what to fix."""
+    alerts = _alerts(ctx)
+    ads = _sku_ads(ctx)
+    for sku, p in listing_problems(ctx).items():
+        if len(ads) and not len(ads[(ads.sku == sku) & (ads.state == "ENABLED")]):
+            continue  # not advertised: not AdPilot's business
+        if p["kind"] == "listing_suppressed":
+            why = "; ".join(i.get("message") or i.get("code") or "" for i in p["issues"])
+            alerts.append(Alert("listing_suppressed", sku, "critical",
+                                f"{sku} listing is suppressed", (
+                f"Amazon is not showing {sku} ({p['asin']}) to shoppers, so its ads and "
+                f"organic sales have stopped. Amazon says: {why} Fix the listing in Seller "
+                f"Central; ads resume on their own once it is live again."), p))
+        else:
+            price = f" at {_inr(p['price'])}" if p.get("price") else ""
+            alerts.append(Alert("buy_box_lost", sku, "critical", f"{sku} lost the Buy Box", (
+                f"Another seller ({p['seller']}) holds the Buy Box for {sku} ({p['asin']})"
+                f"{price}. Amazon only shows ads for the Buy Box offer, so {sku}'s ads have "
+                f"stopped and most of its sales go to that seller. Check your price, stock "
+                f"and delivery promise; ads resume on their own when you win it back."), p))
+    return []
 
 
 def watch_stock(ctx: Context) -> list[Decision]:
@@ -707,7 +767,7 @@ def watch_protected(ctx: Context) -> list[Decision]:
     return []
 
 
-MONITORS = (watch_anomalies, watch_stock, watch_events, watch_protected)
+MONITORS = (watch_anomalies, watch_stock, watch_listings, watch_events, watch_protected)
 
 
 # ------------------------------------------------------------ alert storage

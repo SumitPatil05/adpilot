@@ -123,7 +123,14 @@ def run_checks(api: AmazonAdsClient, s: Settings, today: date | None = None,
             return False, ("not connected, so total sales (TACoS) and stock levels are "
                            "missing; ads data still works")
         inv = api.inventory(tok)
-        return True, f"{len(inv)} products with stock levels"
+        seller = p0.get("accountInfo", {}).get("id")
+        items = api.listings(tok, seller) if seller else []
+        asins = sorted({x["asin"] for it in items for x in it.get("summaries", [])
+                        if x.get("asin")})[:20]
+        offers = api.featured_offers(tok, asins) if asins else {}
+        held = sum(1 for o in offers.values() if o and o.get("seller_id") == seller)
+        return True, (f"{len(inv)} products with stock levels, {len(items)} listings, "
+                      f"Buy Box held on {held} of {len(offers)} checked")
     out.append(_try("Selling Partner API (sales and stock)", selling_partner, required=False))
 
     out.append(Check("Writes to Amazon", True,

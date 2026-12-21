@@ -46,7 +46,7 @@ real API shapes: Login with Amazon tokens, `/v2/profiles`, Sponsored Products v3
 (`/sp/{campaigns,adGroups,keywords,targets,negativeKeywords,productAds}`), Reporting v3
 (async, gzipped JSON, 31-day range, 95-day retention), Marketing Stream subscriptions
 (hourly `sp-traffic`, `sp-conversion` with conversions settling over 72 h, `budget-usage`),
-and minimal Selling Partner API sales and inventory. It injects 429 throttling and 5xx
+and a minimal Selling Partner API (sales, inventory, listing status, Buy Box). It injects 429 throttling and 5xx
 errors (`MOCK_ERROR_RATE`, `MOCK_THROTTLE_RPS`) and delays reports (`MOCK_REPORT_DELAY_S`).
 
 Simulator-only controls live under `/_mock`: `POST /_mock/clock/advance {"hours": 24}`,
@@ -79,7 +79,7 @@ guardrail (break-even ACoS, profit after ads). Data health alerts show at the to
 | `ADPILOT_AMAZON_PROFILE_IDS` | all India | Real API: only these accounts, e.g. `[1234567890]` |
 | `ADPILOT_AMAZON_STREAM_QUEUE_URL` | none | Real API: SQS queue for Marketing Stream (none = reports only) |
 | `ADPILOT_AMAZON_STREAM_DESTINATION_ARN` | none | Real API: that queue's ARN, used when subscribing |
-| `ADPILOT_AMAZON_SP_CLIENT_ID` / `_SECRET` / `_REFRESH_TOKEN` | none | Selling Partner API app, for total sales and stock (optional) |
+| `ADPILOT_AMAZON_SP_CLIENT_ID` / `_SECRET` / `_REFRESH_TOKEN` | none | Selling Partner API app, for total sales, stock, listing status and Buy Box (optional) |
 
 ## Decision engine
 
@@ -97,7 +97,10 @@ ceiling, protected campaigns, kill switch); a brand can only make limits stricte
   spike, campaign stopped serving, out of budget), stock-aware actions (cut bids when
   stock is low, pause at stock-out, resume on restock) and event mode (ramp budgets
   before a sale using last year's lift for the same sale, hourly pacing during it,
-  cool-down after). Monitors win over routine optimisation on the same keyword.
+  cool-down after), listing health (Buy Box lost or listing suppressed, from the Selling
+  Partner API: alert within the hour, since Amazon stops that product's ads) and a nudge
+  when a protected campaign runs far inside its goal. Monitors win over routine
+  optimisation on the same keyword.
 
 ## The agent (Phase C)
 
@@ -214,6 +217,8 @@ protected campaign runs far inside its goal (room to grow).
 Single-product crash: the planted crash cut one smartwatch's visible orders by about
 40% for 30 hours (most purchases land hours to days after the click). A per-product
 detector tested on a simulated week could not tell that apart from normal swings
-without false alarms on other products, and the human baseline missed it too. A direct
-listing signal (Buy Box, suppressed listing, price) from the Selling Partner API is the
-better fix and is a later step.
+without false alarms on other products, and the human baseline missed it too. The
+usual causes on Amazon are a lost Buy Box or a suppressed listing, and AdPilot now
+reads those directly from the Selling Partner API every cycle and alerts within the
+hour (`tests/test_monitors.py`). A drop with no listing cause (say, a bad review)
+still needs about a day of data on one product.

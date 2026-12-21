@@ -213,3 +213,36 @@ def test_protected_campaign_with_room_to_grow_is_flagged(auto):
     assert len(flags) == 1 and flags[0]["severity"] == "info"
     assert "Brand defence" in flags[0]["message"] and "leaves it alone" in flags[0]["message"]
     assert flags[0]["details"]["acos"] < 0.5 * flags[0]["details"]["goal_acos"]
+
+
+def test_buy_box_loss_and_suppressed_listing_are_caught_within_the_hour(auto):
+    """A single product's sales collapsing is often the listing itself: another seller
+    took the Buy Box, or Amazon suppressed the listing. The Selling Partner API says so
+    directly, so AdPilot doesn't have to wait for the conversion data to prove it."""
+    http = auto.http
+    t0 = auto.clock.now()
+    http.post("/_mock/scenarios", json={
+        "id": "bb", "name": "buy_box_lost", "params": {"sku": "VOL-SW1"},
+        "start": (t0 + timedelta(hours=2)).isoformat(),
+        "end": (t0 + timedelta(hours=7)).isoformat()})
+    http.post("/_mock/scenarios", json={
+        "id": "sup", "name": "listing_suppressed", "params": {"sku": "KEL-MG1"},
+        "start": (t0 + timedelta(hours=2)).isoformat(),
+        "end": (t0 + timedelta(hours=7)).isoformat()})
+    auto.hour()  # the hour before: nothing
+    assert not alerts(auto.db, "buy_box_lost") and not alerts(auto.db, "listing_suppressed")
+    auto.hour()  # first cycle after the problems start
+    bb = alerts(auto.db, "buy_box_lost", VOLTRA)
+    sup = alerts(auto.db, "listing_suppressed", KELVORA)
+    assert len(bb) == 1 and bb[0]["scope_id"] == "VOL-SW1"
+    assert "A3RESELLER0MOCK" in bb[0]["message"] and "ads have stopped" in bb[0]["message"]
+    assert len(sup) == 1 and "main image" in sup[0]["message"]
+    # the stopped campaigns are explained, so no separate "stopped serving" alarm
+    for _ in range(3):
+        auto.hour()
+    assert alerts(auto.db, "buy_box_lost", VOLTRA)
+    stopped = alerts(auto.db, "zero_impressions")
+    assert not stopped, [a["message"] for a in stopped]
+    # both clear by themselves once the listing is fine again
+    auto.until(t0 + timedelta(hours=9))
+    assert not alerts(auto.db, "buy_box_lost") and not alerts(auto.db, "listing_suppressed")

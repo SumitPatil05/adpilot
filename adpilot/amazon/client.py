@@ -316,6 +316,47 @@ class AmazonAdsClient:
                                   "granularityId": "A21TJRUUN4KGV"})
         return r.json()["payload"]["inventorySummaries"]
 
+    def listings(self, sp_refresh_token: str, seller_id: str) -> list[dict]:
+        """searchListingsItems: every listing's status (BUYABLE etc.) and issues."""
+        out, token = [], None
+        while True:
+            params = {"marketplaceIds": "A21TJRUUN4KGV", "includedData": "summaries,issues",
+                      "pageSize": 20}
+            if token:
+                params["pageToken"] = token
+            r = self._request("GET", f"{self._sp_base()}/listings/2021-08-01/items/{seller_id}",
+                              sp_refresh_token=sp_refresh_token, params=params).json()
+            out += r.get("items", [])
+            token = (r.get("pagination") or {}).get("nextToken")
+            if not token:
+                return out
+
+    def featured_offers(self, sp_refresh_token: str, asins: list[str]) -> dict[str, dict]:
+        """getCompetitiveSummary (batches of 20): who holds the featured offer (Buy Box)
+        for each ASIN. Returns {asin: {"seller_id", "price"}} with None when nobody does."""
+        out: dict[str, dict] = {}
+        for i in range(0, len(asins), 20):
+            body = {"requests": [{
+                "asin": a, "marketplaceId": "A21TJRUUN4KGV", "method": "GET",
+                "uri": "/products/pricing/2022-05-01/items/competitiveSummary",
+                "includedData": ["featuredBuyingOptions"]} for a in asins[i:i + 20]]}
+            r = self._request(
+                "POST", f"{self._sp_base()}/batches/products/pricing/2022-05-01/items/"
+                "competitiveSummary", sp_refresh_token=sp_refresh_token, json=body).json()
+            for req, res in zip(body["requests"], r.get("responses", [])):
+                if (res.get("status") or {}).get("statusCode") != 200:
+                    continue
+                offer = None
+                for opt in res["body"].get("featuredBuyingOptions", []):
+                    if opt.get("buyingOptionType") == "New" and opt.get(
+                            "segmentedFeaturedOffers"):
+                        f = opt["segmentedFeaturedOffers"][0]
+                        offer = {"seller_id": f.get("sellerId"),
+                                 "price": (f.get("listingPrice") or {}).get("amount")}
+                        break
+                out[req["asin"]] = offer
+        return out
+
 
 class SqsStreamConsumer:
     """Reads Marketing Stream from the Amazon SQS queue the subscriptions deliver to.

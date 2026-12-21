@@ -183,6 +183,19 @@ inventory = Table(
     Column("quantity", Integer, nullable=False),
 )
 
+listing_status = Table(  # Selling Partner API: listing health and Buy Box, each cycle
+    "listing_status", metadata,
+    Column("profile_id", BigInteger, primary_key=True),
+    Column("observed_at", DateTime, primary_key=True),
+    Column("sku", String, primary_key=True),
+    Column("asin", String),
+    Column("buyable", Boolean, nullable=False),
+    Column("issues", JSONT),  # errors that suppress the listing, as Amazon words them
+    Column("has_buy_box", Boolean),  # None when nobody holds it (e.g. out of stock)
+    Column("featured_seller", String),
+    Column("featured_price", Numeric(14, 2)),
+)
+
 pull_runs = Table(
     "pull_runs", metadata,
     Column("id", BigInteger, primary_key=True, autoincrement=True),
