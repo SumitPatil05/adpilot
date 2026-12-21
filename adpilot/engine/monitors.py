@@ -673,7 +673,41 @@ def _last_year_same_day(ctx: Context, e: cal.SaleEvent, day_n: int) -> dict | No
             "roas": float(r[1] or 0) / float(r[0])}
 
 
-MONITORS = (watch_anomalies, watch_stock, watch_events)
+# ----------------------------------------------------------- protected campaigns
+PROTECTED_HEADROOM = 0.5  # flag a protected campaign running at under half its ACoS goal
+PROTECTED_MIN_ORDERS = 10
+
+
+def watch_protected(ctx: Context) -> list[Decision]:
+    """AdPilot never changes a protected campaign, so when one is far inside its goal it
+    tells a person instead: that is usually branded traffic left on the table."""
+    cd = ctx.cdays
+    if not ctx.lim.protected_campaign_ids or not len(cd):
+        return []
+    g = cd.groupby("campaign_id")[["spend", "sales", "orders"]].sum()
+    names = ctx.camps["name"] if "name" in ctx.camps else pd.Series(dtype=str)
+    for cid in ctx.lim.protected_campaign_ids:
+        if cid not in g.index or not ctx.live(cid):
+            continue
+        r = g.loc[cid]
+        goal = ctx.p.goal_for(cid)
+        tgt = goal.target_acos(ctx.ad_share()) if goal else None
+        if not tgt or r.orders < PROTECTED_MIN_ORDERS or not r.sales:
+            continue
+        acos = float(r.spend / r.sales)
+        if acos < PROTECTED_HEADROOM * tgt:
+            _alerts(ctx).append(Alert(
+                "protected_headroom", cid, "info", "Protected campaign has room to grow", (
+                    f"{names.get(cid, cid)} ran at {acos:.1%} ACoS over 14 days against a "
+                    f"{tgt:.0%} goal ({_inr(float(r.sales))} sales). It is protected, so "
+                    f"AdPilot leaves it alone; raising its bids or budget would likely win "
+                    f"more of these sales."),
+                {"acos": round(acos, 4), "goal_acos": round(tgt, 4),
+                 "sales_14d": float(r.sales)}))
+    return []
+
+
+MONITORS = (watch_anomalies, watch_stock, watch_events, watch_protected)
 
 
 # ------------------------------------------------------------ alert storage

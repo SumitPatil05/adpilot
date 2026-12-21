@@ -187,22 +187,33 @@ Phase D (real Amazon Ads API)
   connect and health-check script
 - [ ] Live run: one real test account syncs and passes the health check (waiting for API access)
 
-## Proof run results (simulated month, 2026-12-19)
+## Proof run results (simulated month, rerun 2026-12-21)
 
-Same simulated accounts and events for both arms; figures from the simulator's ground
-truth. AdPilot ran every hour; the human baseline reviewed reports once a day at 10 am.
+Same simulated accounts, goals, brand policies and events for both arms; figures from
+the simulator's ground truth. AdPilot ran every hour; the human baseline reviewed
+reports once a day at 10 am and, like AdPilot, leaves protected campaigns alone.
 
 | | AdPilot | Human |
 |---|---|---|
-| Ad spend | ₹62.0 lakh | ₹38.9 lakh |
-| Ad sales | ₹535 lakh | ₹419 lakh |
-| Total sales (ad + organic) | ₹1,040 lakh | ₹917 lakh |
-| ACoS | 11.6% | 9.3% |
-| ROAS | 8.64 | 10.77 |
-| Wasted spend (terms that never sold) | ₹20,102 | ₹73,931 |
+| Ad spend | ₹62.0 lakh | ₹39.2 lakh |
+| Ad sales | ₹535 lakh | ₹396 lakh |
+| Total sales (ad + organic) | ₹1,040 lakh | ₹890 lakh |
+| ACoS | 11.6% | 9.9% |
+| ROAS | 8.64 | 10.09 |
+| Wasted spend (terms that never sold) | ₹20,102 | ₹79,758 |
 
-AdPilot spent up to each brand's goal (all three stayed well inside their targets) and
-grew sales; the extra ₹23 lakh of spend returned ₹116 lakh of ad sales (ROAS 5.0 on the
-increment). The human stayed more efficient but grew less. Known gap: crash checks are
-account-wide, so a crash on a single product (the planted one) was not caught; one
-product has too few orders for a fast per-product check.
+AdPilot spends up to each brand's goal (ACoS 25%, ROAS 5, TACoS 6%) and grows sales:
+the extra ₹22.8 lakh of spend returned ₹140 lakh of ad sales, a 16% ACoS on the
+increment, inside every goal. A brand that wants a lower ACoS sets a tighter goal.
+
+The first run (2026-12-19) had the human ahead on Mirevo because the baseline raised
+bids on Mirevo's protected brand-defence campaign, which AdPilot is not allowed to touch.
+The baseline now follows the same brand policy, and AdPilot raises an info alert when a
+protected campaign runs far inside its goal (room to grow).
+
+Single-product crash: the planted crash cut one smartwatch's visible orders by about
+40% for 30 hours (most purchases land hours to days after the click). A per-product
+detector tested on a simulated week could not tell that apart from normal swings
+without false alarms on other products, and the human baseline missed it too. A direct
+listing signal (Buy Box, suppressed listing, price) from the Selling Partner API is the
+better fix and is a later step.

@@ -148,6 +148,12 @@ def _target(policy, campaign_id: str) -> float:
     return t or 0.3
 
 
+def _protected(policy, campaign_id) -> bool:
+    """The executive follows the same brand policy as AdPilot: hands off protected
+    campaigns."""
+    return bool(policy) and str(campaign_id) in policy.limits.protected_campaign_ids
+
+
 def human_review(arm: Arm, now: datetime):
     """What a diligent executive does in the morning review, from reports."""
     db, api, lim = arm.db, arm.api, arm.limits
@@ -178,6 +184,8 @@ def human_review(arm: Arm, now: datetime):
         if r.clicks < 15 or r.bid is None:
             continue
         pol = pols.get(r.profile_id)
+        if _protected(pol, r.campaign_id):
+            continue
         tgt = _target(pol, r.campaign_id)
         acos = r.cost / r.sales if r.sales else float("inf")
         new = None
@@ -187,7 +195,8 @@ def human_review(arm: Arm, now: datetime):
             new = r.bid * (1 + step)
         if new is None:
             continue
-        new = round(min(max(new, lim.min_bid), lim.max_bid), 2)
+        hi = pol.limits.max_bid if pol else lim.max_bid
+        new = round(min(max(new, lim.min_bid), hi), 2)
         if abs(new - r.bid) >= 0.01:
             kind = "keywords" if r.entity_type == "keyword" else "targets"
             idf = "keywordId" if kind == "keywords" else "targetId"
@@ -210,7 +219,8 @@ def human_review(arm: Arm, now: datetime):
         room = total0 * (lim.daily_spend_ceiling_pct - 1.0)
         ups = []
         for r in grp.itertuples():
-            if r.entity_id not in capped or r.entity_id not in cperf.index:
+            if (r.entity_id not in capped or r.entity_id not in cperf.index
+                    or _protected(pol, r.entity_id)):
                 continue
             c = cperf.loc[r.entity_id]
             if c["sales"] and c["cost"] / c["sales"] < _target(pol, r.entity_id):
@@ -236,6 +246,8 @@ def human_review(arm: Arm, now: datetime):
                 terms[c] = terms[c].astype(float)
             junk = terms[(terms["orders"] == 0) & (terms["clicks"] >= 20)
                          & ~terms["search_term"].str.startswith("b0")]
+            junk = junk[[not _protected(pols.get(r.profile_id), r.campaign_id)
+                         for r in junk.itertuples()]]
             for pid, g in junk.groupby("profile_id"):
                 api.create_entities(int(pid), "negativeKeywords", [{
                     "campaignId": r.campaign_id, "adGroupId": r.ad_group_id,
@@ -263,7 +275,7 @@ def _human_harvest(arm, terms, ents, pols, now):
             continue
         exact = f"{parts[0]} | {parts[1]} | SP | Exact"
         ex_id = next((i for i, n in camps.items() if n == exact), None)
-        if ex_id is None:
+        if ex_id is None or _protected(pol, ex_id):
             continue
         exist = kw[(kw["campaign_id"] == ex_id) & (kw["name"] == r.search_term)]
         ag = kw[kw["campaign_id"] == ex_id]["ad_group_id"]

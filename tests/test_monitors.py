@@ -203,3 +203,13 @@ def test_event_mode_ramps_before_a_sale_and_compares_with_last_year(auto, monkey
     cool = [d for d in ds if (d.evidence or {}).get("kind") == "event_cooldown"]
     assert [d.entity_id for d in cool] == [cid]
     assert cool[0].proposed_value < cool[0].current_value
+
+
+def test_protected_campaign_with_room_to_grow_is_flagged(auto):
+    """Mirevo's brand defence is protected (AdPilot never changes it) and runs far
+    inside its goal, so a person is told instead."""
+    auto.hour()
+    flags = alerts(auto.db, "protected_headroom")
+    assert len(flags) == 1 and flags[0]["severity"] == "info"
+    assert "Brand defence" in flags[0]["message"] and "leaves it alone" in flags[0]["message"]
+    assert flags[0]["details"]["acos"] < 0.5 * flags[0]["details"]["goal_acos"]
