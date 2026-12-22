@@ -146,10 +146,11 @@ def today_strip(eng, pids, today):
     st.subheader(f"Today so far, to {h + timedelta(hours=1):%H:%M}")
     cols = st.columns(5)
     for col, (key, label) in zip(cols, [("spend", "Spend"), ("ad_sales", "Ad sales"),
-                                        ("acos", "ACoS"), ("orders", "Orders"),
+                                        ("acos", "ACoS (early)"), ("orders", "Orders"),
                                         ("clicks", "Clicks")]):
         col.metric(label, fmt_kpi(key, k.get(key)))
-    st.caption("Live from Amazon Marketing Stream, hourly. Today's sales are early figures.")
+    st.caption("Live from Amazon Marketing Stream, hourly. Most orders arrive hours to days "
+               "after the click, so today's sales and ACoS look worse than they will end up.")
     st.divider()
 
 
@@ -384,7 +385,12 @@ def impact_tab(eng, pids, accts, today):
     from datetime import datetime
 
     from adpilot.impact import action_impact, weekly_report
-    now = amazon().clock.now()
+    # judge against the newest data AdPilot holds: the API clock can lag it, for example
+    # when the demo is reopened with a freshly started mock
+    with eng.connect() as cx:
+        last = cx.execute(select(func.max(S.stream_hourly.c.hour))).scalar()
+    now = max(amazon().clock.now(), last + timedelta(hours=1)) if last else \
+        amazon().clock.now()
     week_end = st.date_input("Week ending", today - timedelta(days=1), key="impact_week")
     for pid in pids:
         rep = weekly_report(eng, pid, week_end, now)
@@ -497,7 +503,7 @@ def decisions_tab(eng, pids):
     with eng.connect() as cx:
         rows = cx.execute(select(t.c.created_at, t.c.profile_id, t.c.module, t.c.status,
                                  t.c.explanation, t.c.confidence).where(
-            t.c.profile_id.in_(pids), t.c.status.in_(["proposed", "skipped", "executed",
+            t.c.profile_id.in_(pids), t.c.status.in_(["proposed", "skipped", "executed", "shadow",
                                                       "blocked", "reverted"])).order_by(
             t.c.created_at.desc()).limit(500)).fetchall()
     if not rows:
@@ -510,48 +516,73 @@ def decisions_tab(eng, pids):
     show = st.radio("Show", ["proposed", "skipped", "all"], horizontal=True,
                     format_func=lambda x: {"proposed": "Actions", "skipped":
                                            "Why AdPilot didn't act", "all": "All"}[x])
-    if show != "all":
+    if show == "proposed":  # actions: waiting, made, or logged in shadow mode
+        df = df[df["Status"].isin(["proposed", "executed", "shadow"])]
+    elif show != "all":
         df = df[df["Status"] == show]
     st.dataframe(df, hide_index=True, width="stretch", column_config={
         "Explanation": st.column_config.TextColumn(width="large"),
         "Confidence": st.column_config.ProgressColumn(min_value=0, max_value=1, format="%.2f")})
 
 
+RULE_METRICS = {"spend": "Spend (₹)", "sales": "Ad sales (₹)", "orders": "Orders",
+                "clicks": "Clicks", "impressions": "Impressions", "acos": "ACoS (%)",
+                "roas": "ROAS", "cpc": "CPC (₹)", "ctr": "CTR (%)", "cvr": "Conversion rate (%)"}
+RULE_PCT = {"acos", "ctr", "cvr"}  # entered as %, stored as fractions
+RULE_ACTIONS = {"bid_pct": "Change bid by %", "budget_pct": "Change budget by %",
+                "pause": "Pause it", "negate": "Add as a negative keyword"}
+RULE_SCOPES = {"keyword": "Keywords", "campaign": "Campaigns", "search_term": "Search terms"}
+
+
+def _rule_text(c: dict) -> str:
+    v = c["value"] * 100 if c["metric"] in RULE_PCT else c["value"]
+    unit = "%" if c["metric"] in RULE_PCT else ""
+    label = RULE_METRICS.get(c["metric"], c["metric"]).split(" (")[0]
+    return f"{label} {c['op']} {v:g}{unit}"
+
+
 def rules_tab(eng, pids, accts):
-    from adpilot.engine.targeting import ACTIONS, METRICS, OPS, save_rule
+    from adpilot.engine.targeting import ACTIONS, OPS, save_rule
     with eng.connect() as cx:
         rules = cx.execute(select(S.rules)).fetchall()
     if rules:
         st.dataframe(pd.DataFrame([{
             "Rule": r.name, "Brand": "All" if r.profile_id is None else
-            accts.set_index("profile_id")["name"].get(r.profile_id), "Applies to": r.scope,
-            "When": " and ".join(f"{c['metric']} {c['op']} {c['value']}" for c in r.conditions),
-            "Then": f"{r.action['type']} {r.action.get('value', '')}".strip(),
+            accts.set_index("profile_id")["name"].get(r.profile_id),
+            "Applies to": RULE_SCOPES.get(r.scope, r.scope),
+            "When": " and ".join(_rule_text(c) for c in r.conditions),
+            "Then": RULE_ACTIONS.get(r.action["type"], r.action["type"]).replace(
+                "by %", f"by {r.action.get('value', 0):+g}%") if r.action["type"].endswith(
+                "_pct") else RULE_ACTIONS.get(r.action["type"], r.action["type"]),
             "Window": f"{r.window_days} days", "On": r.enabled} for r in rules]),
             hide_index=True, width="stretch")
     with st.form("new-rule"):
         st.write("New rule: AdPilot checks it every cycle, inside the brand's hard limits.")
         c1, c2, c3 = st.columns(3)
-        name = c1.text_input("Name", "Pause keywords that never convert")
-        scope = c2.selectbox("Applies to", list(ACTIONS))
+        name = c1.text_input("Name", "Cut bids on keywords that never convert")
+        scope = c2.selectbox("Applies to", list(ACTIONS), format_func=RULE_SCOPES.get)
         window = c3.number_input("Look back (days)", 1, 60, 14)
         c4, c5, c6 = st.columns(3)
-        metric = c4.selectbox("If", sorted(METRICS), index=sorted(METRICS).index("spend"))
+        ms = list(RULE_METRICS)
+        metric = c4.selectbox("If", ms, index=ms.index("spend"), format_func=RULE_METRICS.get)
         op = c5.selectbox("is", list(OPS), index=1)
-        value = c6.number_input("value (fractions for ACoS, CTR, CVR)", value=500.0)
+        value = c6.number_input("value", value=500.0)
         c7, c8, c9 = st.columns(3)
-        metric2 = c7.selectbox("and", ["(none)", *sorted(METRICS)],
-                               index=1 + sorted(METRICS).index("orders"))
+        metric2 = c7.selectbox("and", ["(none)", *ms], index=1 + ms.index("orders"),
+                               format_func=lambda m: RULE_METRICS.get(m, m))
         op2 = c8.selectbox("is ", list(OPS), index=2)
         value2 = c9.number_input("value ", value=1.0)
         a1, a2, a3 = st.columns(3)
-        action = a1.selectbox("Then", sorted(ACTIONS[scope]))
-        amount = a2.number_input("by % (bid_pct, budget_pct)", value=-20.0)
+        acts = [a for a in RULE_ACTIONS if any(a in v for v in ACTIONS.values())]
+        action = a1.selectbox("Then", acts, format_func=RULE_ACTIONS.get)
+        amount = a2.number_input("by % (for bid or budget changes)", value=-20.0)
         brand = a3.selectbox("Brand", ["All brands", *accts["name"].tolist()])
         if st.form_submit_button("Save rule"):
-            conds = [{"metric": metric, "op": op, "value": value}]
+            def frac(m, v):
+                return v / 100 if m in RULE_PCT else v
+            conds = [{"metric": metric, "op": op, "value": frac(metric, value)}]
             if metric2 != "(none)":
-                conds.append({"metric": metric2, "op": op2, "value": value2})
+                conds.append({"metric": metric2, "op": op2, "value": frac(metric2, value2)})
             pid = None if brand == "All brands" else int(
                 accts.loc[accts["name"] == brand, "profile_id"].iloc[0])
             try:

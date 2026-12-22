@@ -37,6 +37,7 @@ CRASH_CONFIRM = True  # cut bids only when the crash is still there an hour late
 CVR_PRIOR_CLICKS = 50.0  # target-level conversion rate, shrunk toward its campaign's
 RECOVER_MIN_EXPECTED = 3.0
 RECOVER_RATIO = 0.6
+RECOVER_MAX_HOURS = 6
 CTR_MIN_EXPECTED = 30.0
 CPC_JUMP = 1.5
 CPC_MIN_CLICKS = 40
@@ -176,19 +177,72 @@ def _reshaped_by_adpilot(ctx: Context) -> set[str]:
     A drop to zero there is expected, not a fault."""
     t = S.decisions
     with ctx.db.connect() as cx:
-        rows = cx.execute(select(t.c.campaign_id, t.c.evidence).where(and_(
+        rows = cx.execute(select(t.c.campaign_id, t.c.evidence, t.c.action,
+                                 t.c.current_value, t.c.proposed_value).where(and_(
             t.c.profile_id == ctx.p.profile_id, t.c.status == "executed", or_(
                 and_(t.c.action.in_(["create_negative", "create_keyword"]),
                      t.c.created_at >= ctx.now - timedelta(days=7)),
                 and_(t.c.action.in_(["set_bid", "set_state", "set_placement_top"]),
                      t.c.created_at >= ctx.now - timedelta(hours=48)))))).all()
-    out = set()
-    for cid, ev in rows:
+    out, pushed = set(), set()
+    for cid, ev, action, cur, new in rows:
         out.add(str(cid))
         src = (ev or {}).get("source_campaign_id")
         if src:
             out.add(str(src))
+        if action == "create_keyword" or (action == "set_bid" and _f(new) > _f(cur)):
+            pushed.add(str(cid))
+    # campaigns for the same product compete for the same searches: a higher bid in the
+    # Exact campaign can take all of the Broad campaign's traffic, as intended
+    ads = _sku_ads(ctx)
+    if pushed and len(ads):
+        live = ads[ads.state == "ENABLED"]
+        skus = set(live[live.campaign_id.astype(str).isin(pushed)].sku)
+        out |= set(live[live.sku.isin(skus)].campaign_id.astype(str))
     return out
+
+
+def _last_restore(ctx: Context, kind: str) -> datetime | None:
+    d = _decisions_since(ctx, ctx.now - timedelta(hours=24), ("proposed", "executed",
+                                                                 "shadow"))
+    if not len(d):
+        return None
+    d = d[d.kind.fillna("").isin([f"{kind}_restore", f"{kind}_rise"])]
+    return pd.to_datetime(d["created_at"]).max() if len(d) else None
+
+
+def _still_cut(ctx: Context, kind: str) -> set[str]:
+    """Entities AdPilot cut for ``kind`` that have not been restored since."""
+    d = _decisions_since(ctx, ctx.now - RESTORE_LOOKBACK, getattr(ctx, "made", ("executed",)))
+    if not len(d):
+        return set()
+    restored = set(d[d.kind.fillna("").isin([f"{kind}_restore", f"{kind}_rise"])].entity_id)
+    return set(d[(d.kind == kind) & (d.action == "set_bid")].entity_id) - restored
+
+
+def _f(v) -> float:
+    try:
+        return float(v)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def _same_hours_last_week(ctx: Context, end: datetime, hours: int) -> float | None:
+    """Average spend in the same clock hours on each of the previous 7 days. This follows
+    the account's own daily rhythm and its current level (after AdPilot's own changes),
+    so a spike means something new, not the shape of the day."""
+    h = S.stream_hourly
+    days = []
+    with ctx.db.connect() as cx:
+        for d in range(1, 8):
+            stop = end - timedelta(days=d)
+            v = cx.execute(select(func.count(func.distinct(h.c.hour)),
+                                  func.coalesce(func.sum(h.c.cost), 0)).where(and_(
+                h.c.profile_id == ctx.p.profile_id, h.c.hour >= stop - timedelta(hours=hours),
+                h.c.hour < stop))).one()
+            if v[0] >= hours - 1:  # that window is (almost) fully covered
+                days.append(float(v[1]))
+    return sum(days) / len(days) if len(days) >= 3 else None
 
 
 def _cut_bids(ctx: Context, targets: pd.DataFrame, kind: str, trigger: str, effect: str,
@@ -227,7 +281,7 @@ def watch_anomalies(ctx: Context) -> list[Decision]:
     base = _baseline(ctx)
     if not len(base):
         return out
-    w12 = _window(ctx, max(CRASH_WINDOWS))
+    w12 = _window(ctx, max(CRASH_WINDOWS) + 1)  # +1: the confirmation window
     if not len(w12):
         return out
     end = ctx.now.replace(minute=0, second=0, microsecond=0)
@@ -235,39 +289,59 @@ def watch_anomalies(ctx: Context) -> list[Decision]:
 
     # 1. conversion-rate crash (account-wide), judged over 3, 6 and 12 hours
     crash = None
-    # recovered: the last 3 hours have enough data and convert near normal again
+    # recovered: the latest hours, taken back just far enough to hold enough expected
+    # orders, convert near normal again. Bids cut during a crash shrink traffic, so a
+    # fixed 3-hour window could stay too thin to ever show the recovery.
     tcvr = _target_cvr(ctx, base)
-    exp3, obs3 = _expected_orders(w12[hours >= end - timedelta(hours=3)], base, tcvr)
-    recovered = exp3 >= RECOVER_MIN_EXPECTED and obs3 >= RECOVER_RATIO * exp3
-    for h in CRASH_WINDOWS if not recovered else ():
-        w = w12[hours >= end - timedelta(hours=h)]
-        exp, obs = _expected_orders(w, base, tcvr)
-        if exp < CRASH_MIN_EXPECTED:
-            continue
-        p = poisson_cdf(obs, exp)
-        if obs < CRASH_RATIO * exp and p < CRASH_P:
-            crash = {"window_hours": h, "expected_orders": round(exp, 1),
-                     "orders": int(obs), "clicks": int(w["clicks"].sum()),
-                     "p_value": round(p, 5), "since": str(w["hour"].min())}
+    recovered = False
+    for h in range(3, RECOVER_MAX_HOURS + 1):
+        exp_r, obs_r = _expected_orders(w12[hours >= end - timedelta(hours=h)], base, tcvr)
+        if exp_r >= RECOVER_MIN_EXPECTED:
+            recovered = obs_r >= RECOVER_RATIO * exp_r
             break
+    # after a recovery, hours from before it no longer count: they would re-open the
+    # crash from old evidence once the long window still covers them
+    since_ok = _last_restore(ctx, "cvr_drop")
+
+    def judge(stop):
+        for h in CRASH_WINDOWS:
+            w = w12[(hours >= stop - timedelta(hours=h)) & (hours < stop)]
+            if since_ok is not None:
+                w = w[pd.to_datetime(w["hour"]) >= since_ok]
+            exp, obs = _expected_orders(w, base, tcvr)
+            if exp < CRASH_MIN_EXPECTED:
+                continue
+            p = poisson_cdf(obs, exp)
+            if obs < CRASH_RATIO * exp and p < CRASH_P:
+                return {"window_hours": h, "expected_orders": round(exp, 1),
+                        "orders": int(obs), "clicks": int(w["clicks"].sum()),
+                        "p_value": round(p, 5), "since": str(w["hour"].min())}
+        return None
+    if not recovered:
+        crash = judge(end)
+        # one unlucky hour can fake a crash; it must also show without the latest hour
+        if crash and CRASH_CONFIRM and not judge(end - timedelta(hours=1)):
+            crash = None
     if crash:
         orders = _n(crash["orders"], "order")
         msg = (f"{'Only ' + orders if crash['orders'] else 'No orders'} from {crash['clicks']} clicks in the last "
                f"{crash['window_hours']} hours, against about {crash['expected_orders']:.0f} "
                f"expected at this time of day (chance of bad luck: "
                f"{crash['p_value']:.1%}). Check the listings for a lost Buy Box, price "
-               f"change, suppressed listing or bad reviews. If it is still there next hour, "
-               f"AdPilot cuts bids one step at a time until conversions recover, then "
-               f"restores them.")
+               f"change, suppressed listing or bad reviews. AdPilot has lowered bids one step to "
+               f"limit wasted spend, and puts them back once conversions recover.")
         alerts.append(Alert("cvr_drop", ctx.p.profile_id, "critical",
                             "Conversion rate crashed", msg, crash))
-        was_open = any(a["kind"] == "cvr_drop" for a in open_alerts(ctx.db,
-                                                                      ctx.p.profile_id))
         w = w12[hours >= end - timedelta(hours=crash["window_hours"])]
         hit = w.groupby("campaign_id")["clicks"].sum()
-        # first sighting: alert only; cut bids if it is still there next hour
-        confirmed = was_open or not CRASH_CONFIRM
-        tg = _live_targets(ctx, hit[hit > 0].index) if confirmed else pd.DataFrame()
+        # the crash was already confirmed without the latest hour, so act on it now
+        tg = _live_targets(ctx, hit[hit > 0].index)
+        # one step per keyword per crash: deeper cuts lose top-of-search placements,
+        # whose shoppers convert best, which would keep conversions looking crashed
+        # after the cause is gone
+        held = _still_cut(ctx, "cvr_drop")
+        if len(tg) and held:
+            tg = tg[~tg.entity_id.isin(held)]
         trig = (f"conversions crashed: {orders} from {crash['clicks']} "
                 f"clicks in {crash['window_hours']} hours vs ~{crash['expected_orders']:.0f} "
                 f"expected")
@@ -307,7 +381,9 @@ def watch_anomalies(ctx: Context) -> list[Decision]:
         # 4. spend spike (per account)
         spend_day = base["spend_day"].sum()
         hours6 = sorted(set(hs))
-        exp_spend = float(spend_day * D.DEFAULT_HOUR_SHARE[hours6].sum())
+        exp_spend = _same_hours_last_week(ctx, end, 6)
+        if exp_spend is None:  # too little hourly history: fall back to the daily reports
+            exp_spend = float(spend_day * D.DEFAULT_HOUR_SHARE[hours6].sum())
         spend = float(w6["cost"].sum())
         if exp_spend >= SPEND_SPIKE_MIN and spend > SPEND_SPIKE * exp_spend:
             alerts.append(Alert("spend_spike", ctx.p.profile_id, "warning", "Spend spike", (
@@ -463,6 +539,15 @@ def _out_of_stock_campaigns(ctx: Context) -> set[str]:
 
 
 # ------------------------------------------------------------------ listings
+def product_names(ctx: Context) -> dict[str, str]:
+    """SKU -> "Kelvora 750W mixer grinder (KEL-MG1)", for alerts people read."""
+    inv = S.inventory
+    with ctx.db.connect() as cx:
+        rows = cx.execute(select(inv.c.sku, func.max(inv.c.product_name)).where(
+            inv.c.profile_id == ctx.p.profile_id).group_by(inv.c.sku)).all()
+    return {sku: f"{name} ({sku})" if name else sku for sku, name in rows}
+
+
 def latest_listings(ctx: Context) -> pd.DataFrame:
     t = S.listing_status
     with ctx.db.connect() as cx:
@@ -501,21 +586,24 @@ def watch_listings(ctx: Context) -> list[Decision]:
     hour. Nothing in the ads can fix it, so AdPilot tells a person what to fix."""
     alerts = _alerts(ctx)
     ads = _sku_ads(ctx)
+    names = product_names(ctx)
     for sku, p in listing_problems(ctx).items():
+        nm = names.get(sku, sku)
         if len(ads) and not len(ads[(ads.sku == sku) & (ads.state == "ENABLED")]):
             continue  # not advertised: not AdPilot's business
         if p["kind"] == "listing_suppressed":
             why = "; ".join(i.get("message") or i.get("code") or "" for i in p["issues"])
             alerts.append(Alert("listing_suppressed", sku, "critical",
-                                f"{sku} listing is suppressed", (
-                f"Amazon is not showing {sku} ({p['asin']}) to shoppers, so its ads and "
+                                f"{nm}: listing suppressed", (
+                f"Amazon is not showing this product (ASIN {p['asin']}) to shoppers, so its "
+                f"ads and "
                 f"organic sales have stopped. Amazon says: {why} Fix the listing in Seller "
                 f"Central; ads resume on their own once it is live again."), p))
         else:
             price = f" at {_inr(p['price'])}" if p.get("price") else ""
-            alerts.append(Alert("buy_box_lost", sku, "critical", f"{sku} lost the Buy Box", (
-                f"Another seller ({p['seller']}) holds the Buy Box for {sku} ({p['asin']})"
-                f"{price}. Amazon only shows ads for the Buy Box offer, so {sku}'s ads have "
+            alerts.append(Alert("buy_box_lost", sku, "critical", f"{nm} lost the Buy Box", (
+                f"Another seller ({p['seller']}) holds the Buy Box (ASIN {p['asin']})"
+                f"{price}. Amazon only shows ads for the Buy Box offer, so {sku} ads have "
                 f"stopped and most of its sales go to that seller. Check your price, stock "
                 f"and delivery promise; ads resume on their own when you win it back."), p))
     return []
@@ -532,7 +620,9 @@ def watch_stock(ctx: Context) -> list[Decision]:
                                     statuses=("executed",))
     paused_by_us = set(paused_by_us[(paused_by_us.kind == "stock_out") & (
         paused_by_us.action == "set_state")].entity_id) if len(paused_by_us) else set()
+    names = product_names(ctx)
     for r in cov.itertuples(index=False):
+        nm = names.get(r.sku, r.sku)
         sku_ads = ads[ads.sku == r.sku]
         if not len(sku_ads):
             continue
@@ -543,10 +633,11 @@ def watch_stock(ctx: Context) -> list[Decision]:
             what = "is out of stock" if r.quantity <= 0 else (
                 f"has {int(r.quantity)} units left, under {PAUSE_COVER_DAYS * 24:.0f} hours "
                 f"of sales")
-            alerts.append(Alert("stock_out", r.sku, "critical", f"{r.sku} {what.split(',')[0]}",
-                                f"{r.sku} {what}. AdPilot pauses its ads so no money is spent "
-                                f"sending shoppers to an unavailable product, and resumes them "
-                                f"after a restock.", ev))
+            alerts.append(Alert("stock_out", r.sku, "critical", f"{nm} {what.split(',')[0]}",
+                                ("" if r.quantity <= 0 else f"It {what}. ")
+                                + "AdPilot pauses its ads so no money is spent "
+                                "sending shoppers to an unavailable product, and resumes them "
+                                "after a restock.", ev))
             for a in enabled.itertuples(index=False):
                 ok, _ = ctx.p.can_change(a.campaign_id)
                 if not ok:
@@ -563,7 +654,7 @@ def watch_stock(ctx: Context) -> list[Decision]:
                     explanation=(f"Pausing the {r.sku} ad in {ctx.campaign_name(a.campaign_id)} "
                                  f"because {trig}. It resumes automatically after a restock.")))
         elif r.cover_days < LOW_COVER_DAYS:
-            alerts.append(Alert("low_stock", r.sku, "warning", f"{r.sku} stock running low", (
+            alerts.append(Alert("low_stock", r.sku, "warning", f"{nm}: stock running low", (
                 f"{r.sku} has {int(r.quantity)} units, about {r.cover_days:.1f} days of "
                 f"sales at {r.velocity:.0f} a day. AdPilot is lowering its bids to stretch "
                 f"the stock until the restock arrives."), ev))
@@ -577,7 +668,7 @@ def watch_stock(ctx: Context) -> list[Decision]:
         elif r.cover_days >= RESUME_COVER_DAYS:
             back = sku_ads[(sku_ads.state == "PAUSED") & sku_ads.entity_id.isin(paused_by_us)]
             if len(back):
-                alerts.append(Alert("restocked", r.sku, "info", f"{r.sku} back in stock", (
+                alerts.append(Alert("restocked", r.sku, "info", f"{nm} back in stock", (
                     f"{r.sku} is back in stock ({int(r.quantity)} units, "
                     f"~{r.cover_days:.0f} days). AdPilot is resuming the ads it paused."), ev))
             for a in back.itertuples(index=False):

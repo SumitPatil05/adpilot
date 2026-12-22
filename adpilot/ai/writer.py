@@ -131,8 +131,15 @@ def template_brief(f: dict) -> str:
     def delta(m):
         return f" ({ch[m]:+.0%} on the day before)" if m in ch else ""
     acos = f"{k['acos'] * 100:.1f}%" if k.get("acos") is not None else "n/a"
-    head = (f"{f['brand']}, {f['day']}: spend {_fmt_inr(k.get('spend'))}{delta('spend')}, "
-            f"ad sales {_fmt_inr(k.get('ad_sales'))}{delta('ad_sales')}, ACoS {acos}.")
+    day = f["day"]
+    try:
+        from datetime import date as _date
+        day = f"{_date.fromisoformat(str(day)):%d %b}"
+    except ValueError:
+        pass
+    head = (f"{f['brand']}, {day}: spend {_fmt_inr(k.get('spend'))}{delta('spend')}, "
+            f"ad sales {_fmt_inr(k.get('ad_sales'))}{delta('ad_sales')}, ACoS {acos}. "
+            "Late orders are still arriving for that day, so its sales will rise a little.")
     lines = [head]
     a = f["actions"]
     if a:

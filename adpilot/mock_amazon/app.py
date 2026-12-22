@@ -780,7 +780,7 @@ def create_app(**kwargs) -> FastAPI:
                 featured = []
             else:
                 winner = (owner.seller_id if issue != "buy_box_lost"
-                          else "A3RESELLER0MOCK")
+                          else "A2K7QX9RVM3TZB")
                 price = p.price if winner == owner.seller_id else round(p.price * 0.93)
                 featured = [{"buyingOptionType": "New", "segmentedFeaturedOffers": [{
                     "sellerId": winner, "condition": "New", "fulfillmentType": "AFN",

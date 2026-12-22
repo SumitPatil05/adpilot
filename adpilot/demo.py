@@ -1,0 +1,141 @@
+"""One command for a ready-to-show demo, on the mock Amazon Ads API.
+
+    python -m adpilot.demo            # build the demo (about 12 minutes), then open it
+    python -m adpilot.demo --reuse    # open the demo built last time, instantly
+
+It starts its own copy of the mock API, builds a fresh ``adpilot_demo`` database with two
+years of history for the three fictional brands, and lets AdPilot run 6 simulated days
+and nights with nobody watching, long enough for its first changes to be judged in the
+Impact tab. Two things go wrong on the last night, so the dashboard opens on a morning
+with a story to tell:
+
+* 03:00  Kelvora's mixer grinder sells out. AdPilot pauses its ads within the hour.
+* 07:00  Another seller takes the Buy Box on Voltra's smartwatch. AdPilot alerts.
+
+The dashboard then opens at http://localhost:8501 (``--no-ui`` to skip). The demo
+script for the meeting is DEMO.md.
+"""
+from __future__ import annotations
+
+import argparse
+import os
+import socket
+import subprocess
+import sys
+import time
+from datetime import timedelta
+from pathlib import Path
+
+import httpx
+
+DB_NAME = "adpilot_demo"
+HOURS = 6 * 24 + 10  # six days, ending at 10 am: the 9 am brief is in the chat
+EVENTS = [  # (hours after the start, scenario)
+    (HOURS - 7, {"id": "demo-oos", "name": "stock_out", "params": {"sku": "KEL-MG1"}}),
+    (HOURS - 3, {"id": "demo-bb", "name": "buy_box_lost", "params": {"sku": "VOL-SW1"}}),
+]
+ROOT = Path(__file__).resolve().parent.parent
+
+
+def _free(port: int) -> bool:
+    with socket.socket() as s:
+        return s.connect_ex(("127.0.0.1", port)) != 0
+
+
+def _db_url(base: str, name: str) -> str:
+    return base.rsplit("/", 1)[0] + "/" + name
+
+
+def _check_postgres(url: str) -> None:
+    from sqlalchemy import create_engine, text
+    try:
+        with create_engine(url).connect() as cx:
+            cx.execute(text("select 1"))
+    except Exception as e:  # noqa: BLE001
+        raise SystemExit(f"Can't reach Postgres ({type(e).__name__}). Start it with "
+                         "`docker compose up -d` and try again.") from None
+
+
+def start_mock(port: int) -> subprocess.Popen:
+    if not _free(port):
+        raise SystemExit(f"Port {port} is busy. Stop whatever runs there, or pass "
+                         f"--mock-port with a free port.")
+    env = os.environ | {"MOCK_ERROR_RATE": "0", "MOCK_REPORT_DELAY_S": "0"}
+    proc = subprocess.Popen(
+        [sys.executable, "-m", "uvicorn", "adpilot.mock_amazon.app:from_env", "--factory",
+         "--port", str(port), "--log-level", "warning"], env=env, cwd=ROOT)
+    for _ in range(120):
+        try:
+            httpx.get(f"http://127.0.0.1:{port}/_mock/state", timeout=2).raise_for_status()
+            return proc
+        except httpx.HTTPError:
+            if proc.poll() is not None:
+                raise SystemExit("The mock API failed to start; see the output above.")
+            time.sleep(1)
+    proc.terminate()
+    raise SystemExit("The mock API did not start within 2 minutes.")
+
+
+def build(base_db: str, mock_port: int, say=print) -> None:
+    from adpilot.proof import fresh_db
+    fresh_db(base_db, DB_NAME)  # drops and recreates only the demo database
+    os.environ.update({"ADPILOT_DATABASE_URL": _db_url(base_db, DB_NAME),
+                       "ADPILOT_AMAZON_MODE": "mock",
+                       "ADPILOT_AMAZON_BASE_URL": f"http://127.0.0.1:{mock_port}"})
+    from adpilot.config import get_settings
+    get_settings.cache_clear()
+    from adpilot.pipeline import worker
+    say("Loading two years of history for Voltra, Kelvora Kitchen and Mirevo Grooming...")
+    pipe, clock = worker.build()
+    pipe.setup()
+    from adpilot.engine.goals import seed_demo_goals
+    seed_demo_goals(pipe.db)
+    start = clock.now()
+    for after, sc in EVENTS:
+        r = pipe.api.http.post("/_mock/scenarios", json=sc | {
+            "start": (start + timedelta(hours=after)).isoformat()})
+        r.raise_for_status()
+    say(f"Running AdPilot for {HOURS} simulated hours (one cycle per hour)...")
+    worker.main(["--cycles", str(HOURS), "--advance-hours", "1"], built=(pipe, clock))
+    say("Demo ready.")
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(description=__doc__,
+                                formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--reuse", action="store_true", help="open the last demo without rebuilding")
+    p.add_argument("--no-ui", action="store_true", help="build only, don't open the dashboard")
+    p.add_argument("--mock-port", type=int, default=8199)
+    p.add_argument("--ui-port", type=int, default=8501)
+    p.add_argument("--db", default=os.getenv(
+        "ADPILOT_DATABASE_URL", "postgresql+psycopg://adpilot:adpilot@127.0.0.1:5432/adpilot"),
+        help="any database URL on the Postgres server to use (the demo makes its own)")
+    a = p.parse_args(argv)
+    import logging
+    logging.basicConfig(level=logging.WARNING)
+    _check_postgres(a.db)
+    mock = start_mock(a.mock_port)  # the dashboard's revert and bulk edits need it too
+    try:
+        if a.reuse:
+            os.environ["ADPILOT_DATABASE_URL"] = _db_url(a.db, DB_NAME)
+            print("Reusing the last demo. Note: the mock API restarted, so undoing changes "
+                  "from the dashboard works only after a rebuild.")
+        else:
+            build(a.db, a.mock_port)
+        if a.no_ui:
+            return
+        env = os.environ | {"ADPILOT_DATABASE_URL": _db_url(a.db, DB_NAME),
+                            "ADPILOT_AMAZON_BASE_URL": f"http://127.0.0.1:{a.mock_port}"}
+        print(f"Opening the dashboard at http://localhost:{a.ui_port} (Ctrl+C to stop).")
+        subprocess.run([sys.executable, "-m", "streamlit", "run",
+                        str(ROOT / "adpilot" / "ui" / "app.py"), "--server.port",
+                        str(a.ui_port), "--server.headless", "true"], env=env, cwd=ROOT,
+                       check=False)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        mock.terminate()
+
+
+if __name__ == "__main__":
+    main()

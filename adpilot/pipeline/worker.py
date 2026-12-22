@@ -39,7 +39,8 @@ def build(settings=None) -> tuple[Pipeline, MockClock | None]:
     return Pipeline(engine, client, SystemClock(), consumer, s), None
 
 
-def main(argv=None):
+def main(argv=None, built=None):
+    """``built``: an already built (pipeline, clock) pair, for callers such as the demo."""
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--setup", action="store_true", help="discover accounts and backfill history")
     p.add_argument("--backfill-days", type=int, default=730)
@@ -50,7 +51,7 @@ def main(argv=None):
     a = p.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     logging.getLogger("httpx").setLevel(logging.WARNING)
-    pipe, clock = build()
+    pipe, clock = built or build()
     if a.setup:
         pipe.setup(backfill_days=a.backfill_days)
         if get_settings().amazon_mode is AmazonMode.MOCK:

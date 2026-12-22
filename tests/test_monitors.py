@@ -115,8 +115,8 @@ def test_cvr_crash_at_2am_and_stock_out_handled_unattended(auto):
     auto.execute(ds)
 
     # conversion crash from 2 am: almost nobody shops before 8 am, so it is caught as soon
-    # as morning traffic gives enough evidence; bids are cut one capped step once the
-    # next hour confirms it
+    # as morning traffic gives enough evidence (confirmed over two windows), and bids are
+    # cut one capped step
     caught = None
     while auto.clock.now() < datetime(2026, 12, 19, 13):
         now, ds = auto.hour()
@@ -126,10 +126,8 @@ def test_cvr_crash_at_2am_and_stock_out_handled_unattended(auto):
     assert caught, "conversion crash not detected by 1 pm"
     alert = alerts(auto.db, "cvr_drop", VOLTRA)[0]
     assert alert["severity"] == "critical" and "expected" in alert["message"]
-    # first sighting is an alert only; bids are cut once it is confirmed an hour later
-    assert not [d for d in ds if d.module == "monitor" and d.action == "set_bid"]
-    auto.execute(ds)
-    _, ds = auto.hour()
+    # the alert only opens once the crash shows with and without the latest hour, so
+    # bids are cut in the same cycle
     cuts = [d for d in ds if d.module == "monitor" and d.action == "set_bid"]
     assert cuts and all(d.profile_id == VOLTRA for d in cuts)
     assert all(d.proposed_value >= round(d.current_value * 0.8, 2) - 0.01 for d in cuts)
@@ -235,7 +233,7 @@ def test_buy_box_loss_and_suppressed_listing_are_caught_within_the_hour(auto):
     bb = alerts(auto.db, "buy_box_lost", VOLTRA)
     sup = alerts(auto.db, "listing_suppressed", KELVORA)
     assert len(bb) == 1 and bb[0]["scope_id"] == "VOL-SW1"
-    assert "A3RESELLER0MOCK" in bb[0]["message"] and "ads have stopped" in bb[0]["message"]
+    assert "A2K7QX9RVM3TZB" in bb[0]["message"] and "ads have stopped" in bb[0]["message"]
     assert len(sup) == 1 and "main image" in sup[0]["message"]
     # the stopped campaigns are explained, so no separate "stopped serving" alarm
     for _ in range(3):

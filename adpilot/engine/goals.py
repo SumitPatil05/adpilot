@@ -255,7 +255,7 @@ def seed_demo_goals(engine: Engine) -> int:
                                note="Account default"))
         save_goal(engine, Goal(profile_id=k, campaign_id=cid(
             "Kelvora Kitchen | KEL-AF1 | SP | Exact"), kind="spend_cap", value=15000,
-            note="Air fryer: spend up to ₹1,500 a day"))
+            note="Air fryer: spend up to ₹15,000 a day"))
         save_policy(engine, BrandPolicy(profile_id=k, max_bid_change_pct=0.15,
                                         max_budget_change_pct=0.20))
         n += 2

@@ -8,6 +8,18 @@ Until Amazon partner access lands, AdPilot talks to a **mock Amazon Ads API** (a
 simulator with the same endpoints, auth and limits). Switching to the real API is a
 configuration change made by `python -m adpilot.connect login`, and it starts read-only. All data is synthetic, for fictional brands only.
 
+## Demo in one command
+
+```bash
+docker compose up -d                 # Postgres
+.venv/bin/python -m adpilot.demo     # builds six simulated days (~12 min), opens the dashboard
+```
+
+It starts its own mock API, builds a fresh `adpilot_demo` database with a 3 am stock-out
+and a lost Buy Box to talk about, then opens the dashboard at http://localhost:8501.
+Leave it running during the meeting (Revert needs the mock). The talk track is in
+[DEMO.md](DEMO.md).
+
 ## Quick start
 
 ```bash
