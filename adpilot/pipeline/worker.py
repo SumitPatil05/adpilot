@@ -48,6 +48,8 @@ def main(argv=None, built=None):
     p.add_argument("--every", type=float, default=900, help="seconds between cycles")
     p.add_argument("--advance-hours", type=int, default=0,
                    help="mock only: advance the simulator this many hours before each cycle")
+    p.add_argument("--pace", type=float, default=0,
+                   help="mock only: real seconds to wait between simulated cycles (hosted demo)")
     a = p.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     logging.getLogger("httpx").setLevel(logging.WARNING)
@@ -82,7 +84,7 @@ def main(argv=None, built=None):
         log.info("cycle %d at %s: %d open alerts", n, clock.now() if clock else "-",
                      res["alerts_open"])
         if a.cycles == 0 or n < a.cycles:
-            time.sleep(0 if a.advance_hours else a.every)
+            time.sleep(a.pace if a.advance_hours else a.every)
 
 
 if __name__ == "__main__":

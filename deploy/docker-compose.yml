@@ -1,0 +1,43 @@
+# Hosted AdPilot demo. From this folder:
+#   cp demo.env.example demo.env   # set the domain and a dashboard password
+#   docker compose up -d --build
+# First start builds six simulated days (about 12 minutes on 2 vCPUs), then the
+# dashboard is live at https://$DOMAIN.
+services:
+  db:
+    image: postgres:16
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: adpilot
+      POSTGRES_PASSWORD: adpilot   # only reachable inside this compose network
+      POSTGRES_DB: adpilot
+    volumes: ["pgdata:/var/lib/postgresql/data"]
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "adpilot"]
+      interval: 5s
+      retries: 20
+
+  app:
+    build: ..
+    restart: unless-stopped
+    depends_on:
+      db: {condition: service_healthy}
+    env_file: demo.env
+    environment:
+      ADPILOT_DATABASE_URL: postgresql+psycopg://adpilot:adpilot@db:5432/adpilot
+      ADPILOT_AMAZON_MODE: mock
+    expose: ["8501"]
+
+  caddy:  # HTTPS with an automatic Let's Encrypt certificate
+    image: caddy:2
+    restart: unless-stopped
+    depends_on: [app]
+    env_file: demo.env
+    ports: ["80:80", "443:443"]
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+
+volumes:
+  pgdata:
+  caddy_data:

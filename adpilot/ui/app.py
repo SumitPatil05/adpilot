@@ -28,6 +28,29 @@ INR = "₹{:,.0f}"
 st.set_page_config(page_title="AdPilot", layout="wide")
 
 
+def _password_gate() -> None:
+    """Hosted demo: ask for ADPILOT_DASHBOARD_PASSWORD once per browser session."""
+    import hmac
+    import os
+    want = os.getenv("ADPILOT_DASHBOARD_PASSWORD")
+    if not want or st.session_state.get("signed_in"):
+        return
+    box = st.empty()  # cleared on success, so no trace of the form stays on the page
+    with box.container():
+        st.title("AdPilot")
+        pw = st.text_input("Password", type="password")
+        if pw and hmac.compare_digest(pw.encode(), want.encode()):
+            st.session_state["signed_in"] = True
+            box.empty()
+            st.rerun()
+        if pw:
+            st.error("That password is not right.")
+    st.stop()
+
+
+_password_gate()
+
+
 @st.cache_resource
 def engine():
     e = S.make_engine(get_settings().database_url)

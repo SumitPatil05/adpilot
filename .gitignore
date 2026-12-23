@@ -7,3 +7,5 @@ __pycache__/
 *.db
 data/
 proof-results/
+
+deploy/demo.env

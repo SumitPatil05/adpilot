@@ -14,6 +14,13 @@ with a story to tell:
 
 The dashboard then opens at http://localhost:8501 (``--no-ui`` to skip). The demo
 script for the meeting is DEMO.md.
+
+    python -m adpilot.demo --serve    # hosted: build, serve on 0.0.0.0, keep running
+
+``--serve`` is what the Docker image runs (see DEPLOY.md). After building, the dashboard
+listens on all interfaces and AdPilot keeps working: one simulated hour every
+``ADPILOT_DEMO_PACE`` real seconds (default 3600, so the demo moves in real time). Each
+restart rebuilds the demo, so the story starts fresh.
 """
 from __future__ import annotations
 
@@ -100,6 +107,25 @@ def build(base_db: str, mock_port: int, say=print) -> None:
     say("Demo ready.")
 
 
+def serve(env: dict, ui_port: int) -> None:
+    """Hosted demo: dashboard on all interfaces, AdPilot keeps running at a steady pace."""
+    if not env.get("ADPILOT_DASHBOARD_PASSWORD"):
+        print("Warning: ADPILOT_DASHBOARD_PASSWORD is not set, so anyone with the link can "
+              "open the dashboard.", flush=True)
+    ui = subprocess.Popen(
+        [sys.executable, "-m", "streamlit", "run", str(ROOT / "adpilot" / "ui" / "app.py"),
+         "--server.port", str(ui_port), "--server.address", "0.0.0.0",
+         "--server.headless", "true"], env=env, cwd=ROOT)
+    pace = float(os.getenv("ADPILOT_DEMO_PACE", "3600"))
+    print(f"Dashboard on port {ui_port}. AdPilot runs one simulated hour every "
+          f"{pace:.0f} s.", flush=True)
+    from adpilot.pipeline import worker
+    try:
+        worker.main(["--advance-hours", "1", "--pace", str(pace)])
+    finally:
+        ui.terminate()
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__,
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -107,6 +133,8 @@ def main(argv=None):
     p.add_argument("--no-ui", action="store_true", help="build only, don't open the dashboard")
     p.add_argument("--mock-port", type=int, default=8199)
     p.add_argument("--ui-port", type=int, default=8501)
+    p.add_argument("--serve", action="store_true",
+                   help="hosted: build, serve the dashboard on 0.0.0.0 and keep AdPilot running")
     p.add_argument("--db", default=os.getenv(
         "ADPILOT_DATABASE_URL", "postgresql+psycopg://adpilot:adpilot@127.0.0.1:5432/adpilot"),
         help="any database URL on the Postgres server to use (the demo makes its own)")
@@ -126,6 +154,9 @@ def main(argv=None):
             return
         env = os.environ | {"ADPILOT_DATABASE_URL": _db_url(a.db, DB_NAME),
                             "ADPILOT_AMAZON_BASE_URL": f"http://127.0.0.1:{a.mock_port}"}
+        if a.serve:
+            serve(env, a.ui_port)
+            return
         print(f"Opening the dashboard at http://localhost:{a.ui_port} (Ctrl+C to stop).")
         subprocess.run([sys.executable, "-m", "streamlit", "run",
                         str(ROOT / "adpilot" / "ui" / "app.py"), "--server.port",

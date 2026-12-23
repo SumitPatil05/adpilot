@@ -20,6 +20,9 @@ and a lost Buy Box to talk about, then opens the dashboard at http://localhost:8
 Leave it running during the meeting (Revert needs the mock). The talk track is in
 [DEMO.md](DEMO.md).
 
+To host the demo at a password-protected https link (AWS Mumbai, Docker), see
+[DEPLOY.md](DEPLOY.md).
+
 ## Quick start
 
 ```bash
