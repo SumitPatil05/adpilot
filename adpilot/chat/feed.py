@@ -230,9 +230,46 @@ class TeamChat:
             self.post(now, r["profile_id"], "adpilot", "revert", text)
             return text
         text = (f"{user} reverted: {_what(r)}. It's back to the previous value, and "
-                f"AdPilot will leave it alone for 7 days.")
+                f"AdPilot will leave it alone for 7 days. To make it permanent, choose "
+                f"\"Don't do this again\" next to the change.")
         self.post(now, r["profile_id"], "adpilot", "revert", text,
                   [{"audit_id": audit_id, "status": "reverted", "line": _what(r)}])
+        from adpilot.engine import preferences as PREF
+        for p in PREF.learn_from_undos(self.db, r["profile_id"], now):
+            self.post(now, r["profile_id"], "adpilot", "preference", (
+                f"I've noticed the team keeps undoing this. From now on: {p.describe()}. "
+                f"You can remove this under Settings > Preferences."))
+        return text
+
+    def remember(self, now: datetime, audit_id: int, user: str, scope: str,
+                 during: str = "always", note: str | None = None) -> str:
+        """\"Don't do this again\" on a change: a standing preference from an undo."""
+        from adpilot.engine import preferences as PREF
+        a = S.audit_log
+        with self.db.connect() as cx:
+            r = dict(cx.execute(select(a).where(a.c.id == audit_id)).one()._mapping)
+        pid, cid = r["profile_id"], r["campaign_id"]
+        names = dict(PREF.select_names(self.db, pid))
+        if scope == "entity":
+            sid, label = r["entity_id"], r["label"] or r["entity_id"]
+        elif scope == "campaign":
+            sid, label = cid, names.get(str(cid), cid)
+        elif scope == "sku":
+            skus = sorted(PREF.campaign_skus(self.db, pid).get(str(cid), []))
+            if r["entity_type"] == "productAd":
+                skus = [r["label"]] if r["label"] else skus
+            sid = label = skus[0] if skus else None
+        else:
+            sid, label = None, None
+        if scope != "brand" and not sid:
+            scope, sid, label = "campaign", cid, names.get(str(cid), cid)
+        change = PREF.change_kind(r["action"], r["before"], r["after"])
+        PREF.add(self.db, pid, scope, sid, change, f"user:{user}", now, scope_label=label,
+                 during=during, note=note, source="undo", source_audit_id=audit_id)
+        p = PREF.load(self.db, pid)[-1]
+        text = f"Got it, {user}. From now on: {p.describe()}" + (
+            f" ({p.note})." if p.note else ".")
+        self.post(now, pid, "adpilot", "preference", text)
         return text
 
     def reverted_ids(self, audit_ids: list[int]) -> set[int]:

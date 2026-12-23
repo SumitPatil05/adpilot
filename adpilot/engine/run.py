@@ -7,6 +7,7 @@ from sqlalchemy.engine import Engine
 
 from adpilot.config import HardLimits
 from adpilot.engine import decisions as DS
+from adpilot.engine import preferences as PREF
 from adpilot.engine.explain import template
 from adpilot.engine.goals import load_account_policies
 from adpilot.engine.monitors import MODULE as MONITOR
@@ -44,6 +45,7 @@ def run_engine(db: Engine, now: datetime, global_limits: HardLimits | None = Non
             sync_alerts(db, policy.profile_id, now, ctx.alerts)
         mine = _resolve_conflicts(mine)
         mine = _respect_reverts(mine, db, policy.profile_id, now)
+        mine = PREF.respect(mine, db, policy.profile_id, now)
         out += _cool_down(mine, db, policy.profile_id, now, made)
     DS.save(db, out, now)
     return out

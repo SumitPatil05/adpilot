@@ -380,6 +380,25 @@ chat_messages = Table(  # the internal team chat: AdPilot's posts and people's m
     UniqueConstraint("ref", name="uq_chat_ref"),
 )
 
+preferences = Table(  # standing team preferences AdPilot respects (from undos, notes, learning)
+    "preferences", metadata,
+    Column("id", BigInteger, primary_key=True, autoincrement=True),
+    Column("profile_id", BigInteger, nullable=False, index=True),
+    Column("scope", String, nullable=False),  # brand | campaign | sku | entity
+    Column("scope_id", String),  # campaign id, SKU or keyword/target id; None for brand
+    Column("scope_label", String),
+    Column("change", String, nullable=False),  # bid_down | bid_up | budget_down | ... | any
+    Column("during", String, nullable=False, default="always"),  # always | sale_events | dates
+    Column("start_date", Date),
+    Column("end_date", Date),
+    Column("note", Text),
+    Column("source", String, nullable=False),  # undo | learned | manual
+    Column("source_audit_id", BigInteger),
+    Column("created_by", String, nullable=False),
+    Column("created_at", DateTime, nullable=False),
+    Column("active", Boolean, nullable=False, default=True),
+)
+
 FACT_TABLES = {
     "spTargeting": fact_target_daily,
     "spSearchTerm": fact_search_term_daily,

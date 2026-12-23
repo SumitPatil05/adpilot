@@ -559,6 +559,91 @@ def page_rules():
     rules_tab(V.eng, V.pids, V.accts)
 
 
+def page_preferences():
+    from adpilot.engine import preferences as PREF
+    v = V
+    st.title("Preferences")
+    st.caption("Things the team told AdPilot not to do. AdPilot checks every change against "
+               "these and skips the ones that match. They come from \"Don't do this again\" "
+               "after an undo in the team chat, from AdPilot noticing repeated undos, or from "
+               "a note written here.")
+    names = dict(zip(v.accts["profile_id"], v.accts["name"]))
+    prefs = [p for pid in v.pids for p in PREF.load(v.eng, pid)]
+    t = S.decisions
+    with v.eng.connect() as cx:
+        skipped = cx.execute(select(t.c.skip_reason).where(and_(
+            t.c.profile_id.in_(v.pids), t.c.status == "skipped",
+            t.c.skip_reason.like("Team preference:%")))).scalars().all()
+    if not prefs:
+        st.info("No preferences yet.")
+    src = {"undo": "From an undo by {who}", "learned": "Learned by AdPilot from repeated undos",
+           "manual": "Written by {who}"}
+    for p in prefs:
+        who = p.created_by.removeprefix("user:")
+        stopped = sum(1 for s in skipped if s.startswith(f"Team preference: {p.describe()}"))
+        with st.container(border=True):
+            left, right = st.columns([6, 1])
+            left.markdown(f"**{p.describe()}**" + (f"  \n{p.note}" if p.note else ""))
+            left.caption(f"{names.get(p.profile_id, '')} · "
+                         f"{src.get(p.source, '{who}').format(who=who)} on "
+                         f"{p.created_at:%d %b %Y} · stopped {stopped} change"
+                         f"{'s' if stopped != 1 else ''} so far")
+            if right.button("Remove", key=f"rmpref{p.id}"):
+                PREF.remove(v.eng, p.id)
+                st.rerun()
+    st.subheader("Add a preference")
+    with st.container(border=True):
+        c1, c2 = st.columns(2)
+        brand = c1.selectbox("Brand", [names[p] for p in v.pids], key="pf_brand")
+        pid = next(p for p in v.pids if names[p] == brand)
+        scope = c2.selectbox("Applies to", list(PREF.SCOPES), key="pf_scope",
+                             format_func={"brand": "The whole brand", "campaign": "A campaign",
+                                          "sku": "A product", "entity": "A keyword or target"
+                                          }.get)
+        sid = label = None
+        if scope == "campaign":
+            m = A.campaigns_meta(v.eng, [pid]).sort_values("name")
+            sid = st.selectbox("Campaign", m["campaign_id"].tolist(), key="pf_c",
+                               format_func=dict(zip(m["campaign_id"], m["name"])).get)
+            label = dict(zip(m["campaign_id"], m["name"])).get(sid)
+        elif scope == "sku":
+            skus = sorted({s for ss in PREF.campaign_skus(v.eng, pid).values() for s in ss})
+            sid = label = st.selectbox("Product (SKU)", skus, key="pf_s")
+        elif scope == "entity":
+            e = S.entities
+            with v.eng.connect() as cx:
+                rows = cx.execute(select(e.c.entity_id, e.c.name, e.c.campaign_id).where(and_(
+                    e.c.profile_id == pid, e.c.entity_type.in_(["keyword", "target"]),
+                    e.c.state != "ARCHIVED"))).all()
+            camps = A.entity_names(v.eng, "campaign")
+            opts = {str(r[0]): f"{r[1]} ({camps.get(r[2], r[2])})" for r in rows}
+            sid = st.selectbox("Keyword or target", sorted(opts, key=opts.get), key="pf_e",
+                               format_func=opts.get)
+            label = opts.get(sid)
+        c3, c4 = st.columns(2)
+        change = c3.selectbox("Don't", list(PREF.CHANGES), key="pf_ch",
+                              format_func=PREF.CHANGES.get)
+        during = c4.selectbox("When", list(PREF.DURING), key="pf_du",
+                              format_func=PREF.DURING.get)
+        d0 = d1 = None
+        if during == "dates":
+            rng = st.date_input("From / to", (v.today, v.today + timedelta(days=7)),
+                                key="pf_dates")
+            d0, d1 = (rng if isinstance(rng, tuple) and len(rng) == 2 else (rng, rng))
+        note = st.text_input("Note for the team (why)", key="pf_note",
+                             placeholder="e.g. hero product during festive weeks")
+        if st.button("Add preference", type="primary"):
+            try:
+                PREF.add(v.eng, pid, scope, sid, change,
+                         f"user:{st.session_state.get('user_name') or 'Team'}",
+                         amazon().clock.now(), scope_label=label, during=during,
+                         start_date=d0, end_date=d1, note=note)
+            except ValueError as e:
+                st.error(str(e))
+            else:
+                st.rerun()
+
+
 def page_bulk():
     st.title("Bulk edit")
     bulk_tab(V.eng, V.pids, V.accts)
@@ -581,6 +666,7 @@ PAGES = [  # (sidebar section, page, url path, title, Material icon)
     ("Performance", page_search_terms, "search_terms", "Search terms", "search"),
     ("Settings", page_goals, "goals", "Goals and limits", "flag"),
     ("Settings", page_rules, "rules", "Rules", "rule"),
+    ("Settings", page_preferences, "preferences", "Preferences", "thumbs_up_down"),
     ("Settings", page_bulk, "bulk", "Bulk edit", "edit_note"),
     ("Settings", page_costs, "costs", "Cost sheet", "payments"),
 ]
@@ -645,7 +731,7 @@ def chat_tab(eng, pids, accts, brand):
                 if m["kind"] == "actions" and items:
                     with st.expander(f"Show {len(items)} change{'s' * (len(items) != 1)}"):
                         for it in items:
-                            left, right = st.columns([6, 1])
+                            left, right = st.columns([5, 2])
                             done = it["audit_id"] in reverted
                             left.markdown(("~~" + it["line"] + "~~ (reverted)") if done
                                           else it["line"])
@@ -653,11 +739,32 @@ def chat_tab(eng, pids, accts, brand):
                                     "Revert", key=f"rv{m['id']}-{it['audit_id']}"):
                                 chat.revert(pipe.clock.now(), it["audit_id"], user)
                                 st.rerun()
+                            if done:
+                                with right.popover("Don't do this again"):
+                                    dont_again(chat, pipe, it["audit_id"], user,
+                                               f"{m['id']}-{it['audit_id']}")
     q = st.chat_input("Ask AdPilot, e.g. 'Why did ACoS go up yesterday?'")
     if q:
         pid = pids[0] if brand else None
         with st.spinner("Looking it up..."):
             chat.ask(pipe.clock.now(), pid, user, q, brand=brand)
+        st.rerun()
+
+
+def dont_again(chat, pipe, audit_id: int, user: str, key: str):
+    """After an undo: turn it into a standing preference."""
+    from adpilot.engine.preferences import DURING
+    scope = st.radio("Don't make this kind of change again for", ["entity", "campaign", "sku",
+                                                                   "brand"],
+                     format_func={"entity": "this keyword or target",
+                                  "campaign": "this campaign", "sku": "this product",
+                                  "brand": "the whole brand"}.get, key=f"sc{key}")
+    during = st.radio("When", ["always", "sale_events"], format_func=DURING.get,
+                      key=f"du{key}", horizontal=True)
+    note = st.text_input("Why (optional, shown to the team)", key=f"no{key}",
+                         placeholder="e.g. hero product, keep it visible")
+    if st.button("Save preference", key=f"sv{key}", type="primary"):
+        chat.remember(pipe.clock.now(), audit_id, user, scope, during, note)
         st.rerun()
 
 
