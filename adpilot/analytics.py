@@ -144,3 +144,63 @@ def compare_periods(start: date, end: date) -> dict[str, tuple[date, date]]:
     prev_end = start - timedelta(days=1)
     return {"previous period": (prev_end - timedelta(days=n - 1), prev_end),
             "same period last year": (start - timedelta(days=364), end - timedelta(days=364))}
+
+
+def campaigns_meta(engine: Engine, profile_ids: list[int]) -> pd.DataFrame:
+    """Current state, daily budget and targeting type per campaign."""
+    e = S.entities
+    df = _df(engine, select(e.c.profile_id, e.c.entity_id.label("campaign_id"), e.c.name,
+                            e.c.state, e.c.budget, e.c.data).where(and_(
+        e.c.profile_id.in_(profile_ids), e.c.entity_type == "campaign")))
+    if not len(df):
+        return pd.DataFrame(columns=["profile_id", "campaign_id", "name", "state", "budget",
+                                     "targeting"])
+    df["targeting"] = [str((d or {}).get("targetingType", "")).title() for d in df.pop("data")]
+    df["state"] = df["state"].str.title()
+    return df
+
+
+def target_perf(engine: Engine, profile_ids: list[int], start: date, end: date,
+                campaign_id: str | None = None) -> pd.DataFrame:
+    """Per keyword / product target over the range, with its current bid and state."""
+    t = S.fact_target_daily
+    q = select(t.c.profile_id, t.c.target_id, t.c.campaign_id, *[t.c[m] for m in MEASURES]
+               ).where(and_(t.c.profile_id.in_(profile_ids), t.c.date >= start,
+                            t.c.date <= end))
+    if campaign_id:
+        q = q.where(t.c.campaign_id == str(campaign_id))
+    df = _df(engine, q)
+    e = S.entities
+    ent = _df(engine, select(e.c.entity_id.label("target_id"), e.c.entity_type, e.c.state,
+                             e.c.bid, e.c.data).where(and_(
+        e.c.profile_id.in_(profile_ids), e.c.entity_type.in_(["keyword", "target"]))))
+    if not len(df) or not len(ent):
+        return pd.DataFrame()
+    df = df.groupby(["profile_id", "target_id", "campaign_id"], as_index=False)[
+        MEASURES].sum().rename(columns=RENAME)
+    ent["target"] = [d.get("keywordText") or _expr_text(d.get("expression"))
+                     for d in ent["data"]]
+    ent["match"] = [str(d.get("matchType") or d.get("expressionType") or "").title()
+                    for d in ent.pop("data")]
+    ent["kind"] = ent.pop("entity_type").map({"keyword": "Keyword", "target": "Product target"})
+    ent["state"] = ent["state"].str.title()
+    df = df.merge(ent, on="target_id", how="inner")
+    rec = _df(engine, select(S.bid_recommendations.c.target_id,
+                             S.bid_recommendations.c.low, S.bid_recommendations.c.median,
+                             S.bid_recommendations.c.high))
+    if len(rec):
+        df = df.merge(rec, on="target_id", how="left")
+    df["campaign"] = df["campaign_id"].map(entity_names(engine, "campaign"))
+    df["account"] = df["profile_id"].map(accounts(engine).set_index("profile_id")["name"])
+    return M.add_ratios(df)
+
+
+def _expr_text(expr) -> str:
+    if not expr:
+        return ""
+    parts = []
+    for x in expr:
+        v = x.get("value")
+        t = str(x.get("type", "")).replace("_", " ").lower()
+        parts.append(f"{t} {v}" if v else t)
+    return ", ".join(parts)

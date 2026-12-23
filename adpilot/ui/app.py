@@ -9,12 +9,14 @@ and an optional margin guardrail from a cost sheet entered here.
 """
 from __future__ import annotations
 
-from datetime import date, timedelta
+from dataclasses import dataclass
+from datetime import date, datetime, timedelta
+from pathlib import Path
 
 import altair as alt
 import pandas as pd
 import streamlit as st
-from sqlalchemy import func, select
+from sqlalchemy import and_, func, select
 
 from adpilot import analytics as A
 from adpilot import metrics as M
@@ -87,12 +89,14 @@ TILES = [("spend", "Spend"), ("ad_sales", "Ad sales"), ("roas", "ROAS"), ("acos"
 
 
 def kpi_row(cur: dict, ref: dict, ref_label: str):
+    tiles = [(k, label) for k, label in TILES  # skip what can't be known at this level
+             if cur.get(k) is not None and not pd.isna(cur.get(k))]
     cols = st.columns(5)
-    for i, (k, label) in enumerate(TILES):
+    for i, (k, label) in enumerate(tiles):
         v, r = cur.get(k), ref.get(k)
         delta = None
         if v is not None and r and not pd.isna(v) and not pd.isna(r) and r != 0:
-            delta = f"{(v - r) / abs(r):+.1%} vs {ref_label}"
+            delta = f"{(v - r) / abs(r):+.1%}"
         cols[i % 5].metric(label, fmt_kpi(k, v), delta,
                            delta_color="inverse" if k in LOWER_IS_BETTER else "normal")
 
@@ -103,11 +107,14 @@ LABELS = {"account": "Brand", "campaign": "Campaign", "sku": "SKU", "placement":
           "profit_after_ads": "Profit after ads (₹)", "roas": "ROAS", "acos": "ACoS",
           "tacos": "TACoS", "cpc": "CPC (₹)", "ctr": "CTR", "cvr": "CVR", "orders": "Orders",
           "impressions": "Impressions", "clicks": "Clicks", "breakeven_acos": "Break-even ACoS",
-          "ad_share_of_sales": "Ad share of sales", "loses_money": "Loses money"}
+          "ad_share_of_sales": "Ad share of sales", "loses_money": "Loses money",
+          "state": "State", "targeting": "Targeting", "budget": "Daily budget (₹)",
+          "budget_use": "Budget use"}
 
 
 def table(df: pd.DataFrame, cols: list[str], money=("spend", "ad_sales", "total_sales",
-                                                      "organic_sales", "profit_after_ads")):
+                                                      "organic_sales", "profit_after_ads",
+                                                      "budget"), two_dp=("cpc",)):
     show = df[cols].copy()
     cfg = {}
     for c in cols:
@@ -115,18 +122,20 @@ def table(df: pd.DataFrame, cols: list[str], money=("spend", "ad_sales", "total_
         if c in money:
             cfg[c] = st.column_config.NumberColumn(label, format="localized")
             show[c] = show[c].round(0)
-        elif c in ("acos", "tacos", "cvr", "ctr", "breakeven_acos", "ad_share_of_sales"):
+        elif c in ("acos", "tacos", "cvr", "ctr", "breakeven_acos", "ad_share_of_sales",
+                   "budget_use"):
             show[c] = show[c] * 100
             cfg[c] = st.column_config.NumberColumn(label, format="%.1f%%")
         elif c == "roas":
             cfg[c] = st.column_config.NumberColumn(label, format="%.2fx")
-        elif c == "cpc":
+        elif c in two_dp:
             cfg[c] = st.column_config.NumberColumn(label, format="%.2f")
         elif c in ("orders", "impressions", "clicks"):
             cfg[c] = st.column_config.NumberColumn(label, format="localized")
         else:
             cfg[c] = st.column_config.Column(label)
-    st.dataframe(show, column_config=cfg, hide_index=True, width="stretch")
+    st.dataframe(show, column_config=cfg, hide_index=True, width="stretch",
+                 height=min(38 + 35 * len(show), 640))
 
 
 def trend_chart(daily: pd.DataFrame):
@@ -185,36 +194,55 @@ def monitor_alerts(eng, pids, accts):
     if not rows:
         return
     order = {"critical": 0, "warning": 1, "info": 2}
-    st.subheader("Alerts")
+    st.subheader(f"Alerts ({len(rows)})")
     for a in sorted(rows, key=lambda a: (order.get(a["severity"], 3), a["opened_at"])):
         show = {"critical": st.error, "warning": st.warning}.get(a["severity"], st.info)
         show(f"**{names.get(a['profile_id'], '')}: {a['title']}** "
              f"(since {a['opened_at']:%d %b %H:%M}). {a['message']}")
 
 
-def main():
-    eng = engine()
-    accts = A.accounts(eng)
-    if not len(accts):
-        st.info("No accounts yet. Run the pipeline setup first: "
-                "`python -m adpilot.pipeline.worker --setup --cycles 1`.")
-        return
-    today = latest_day(eng)
-    if not get_settings().writes_allowed:
-        st.info("**Shadow mode:** AdPilot is connected read-only. It decides and logs what it "
-                "would change, but sends nothing to Amazon. Set ADPILOT_AMAZON_WRITES=true "
-                "to let it act.")
+CSS = """
+<style>
+.block-container {padding-top: 2.2rem; max-width: 1400px;}
+[data-testid="stMetric"] {background: #f7f8fa; border: 1px solid #e3e6ea; border-radius: 10px;
+    padding: 10px 14px;}
+[data-testid="stMetricLabel"] p {color: #5b6573; font-size: 0.82rem;}
+[data-testid="stMetricValue"] {font-size: 1.55rem;}
+h1 {font-size: 1.9rem !important;}
+h3 {margin-top: 0.6rem;}
+</style>
+"""
 
+
+@dataclass
+class View:
+    """What the sidebar selected: which brands, which dates, compared with what."""
+
+    eng: object
+    accts: pd.DataFrame
+    pids: list
+    brand: str | None
+    start: date
+    end: date
+    compare: str
+    ref: tuple
+    today: date
+
+    @property
+    def title(self) -> str:
+        return self.brand or "All brands"
+
+
+def sidebar(eng, accts, today) -> View:
     with st.sidebar:
-        st.title("AdPilot")
-        view = st.radio("View", ["Agency: all brands", "Single brand"], horizontal=False)
-        if view == "Single brand":
-            name = st.selectbox("Brand", accts["name"].tolist())
-            pids = accts.loc[accts["name"] == name, "profile_id"].tolist()
-        else:
-            pids = accts["profile_id"].tolist()
-        preset = st.selectbox("Date range", ["Last 7 days", "Last 14 days", "Last 30 days",
-                                             "Month to date", "Last 90 days", "Custom"], 1)
+        names = accts["name"].tolist()
+        pick = st.selectbox("Brand", ["All brands"] + names,
+                            help="All brands is the agency view")
+        brand = None if pick == "All brands" else pick
+        pids = (accts["profile_id"] if brand is None
+                else accts.loc[accts["name"] == brand, "profile_id"]).tolist()
+        preset = st.selectbox("Dates", ["Last 7 days", "Last 14 days", "Last 30 days",
+                                        "Month to date", "Last 90 days", "Custom"], 1)
         n = {"Last 7 days": 7, "Last 14 days": 14, "Last 30 days": 30, "Last 90 days": 90}
         last = today - timedelta(days=1)  # last complete day; today has its own strip
         if preset == "Custom":
@@ -225,110 +253,362 @@ def main():
             start, end = last.replace(day=1), last
         else:
             start, end = last - timedelta(days=n[preset] - 1), last
-        compare = st.radio("Compare with", list(A.compare_periods(start, end)))
+        periods = A.compare_periods(start, end)
+        compare = st.radio("Compare with", list(periods), horizontal=True)
         st.text_input("Your name (for the team chat)", key="user_name", value="Team")
-        st.caption("Ranges end with the last complete day. Conversions take up to 3 days to "
-                   "settle on Amazon, so the most recent days' sales still rise.")
+        st.caption("Ranges end with the last complete day. Amazon conversions take up to "
+                   "3 days to settle, so the latest days' sales still rise.")
+    return View(eng, accts, pids, brand, start, end, compare, periods[compare], today)
 
-    st.header("Performance" + ("" if view.startswith("Agency") else f": {name}"))
 
-    with eng.connect() as cx:
+V: View | None = None  # set by main() before the page runs
+
+
+def _period(v: View):
+    camp = A.campaign_daily(v.eng, v.pids, v.start, v.end)
+    ads_sku, tot = A.sku_daily(v.eng, v.pids, v.start, v.end)
+    return camp, ads_sku, tot
+
+
+def _ref_kpis(v: View, campaign_id: str | None = None) -> dict:
+    rs, re_ = v.ref
+    ref_camp = A.campaign_daily(v.eng, v.pids, rs, re_)
+    if campaign_id:
+        ref_camp = ref_camp[ref_camp["campaign_id"] == campaign_id]
+        return M.kpis(ref_camp) if len(ref_camp) else {}
+    _, ref_tot = A.sku_daily(v.eng, v.pids, rs, re_)
+    return M.kpis(ref_camp, total_sales=float(ref_tot["total_sales"].sum()) if len(
+        ref_tot) else None) if len(ref_camp) else {}
+
+
+def _range_caption(v: View):
+    rs, re_ = v.ref
+    st.caption(f"{v.start:%d %b} to {v.end:%d %b %Y}, compared with {v.compare} "
+               f"({rs:%d %b} to {re_:%d %b %Y})")
+
+
+def page_overview():
+    v = V
+    st.title(f"Overview: {v.title}")
+    with v.eng.connect() as cx:
         al = cx.execute(select(S.health_alerts).where(
             S.health_alerts.c.resolved_at.is_(None),
-            (S.health_alerts.c.profile_id.in_(pids)) | S.health_alerts.c.profile_id.is_(None)
+            (S.health_alerts.c.profile_id.in_(v.pids)) | S.health_alerts.c.profile_id.is_(None)
         )).fetchall()
     for a in al:
-        (st.error if a.severity == "critical" else st.warning)(f"Data health: {a.message}",
+        (st.error if a.severity == "critical" else st.warning)(f"Data feed: {a.message}",
                                                                 icon="⚠️")
-
-    monitor_alerts(eng, pids, accts)
-    today_strip(eng, pids, today)
-    camp = A.campaign_daily(eng, pids, start, end)
-    ads_sku, tot = A.sku_daily(eng, pids, start, end)
+    monitor_alerts(v.eng, v.pids, v.accts)
+    today_strip(v.eng, v.pids, v.today)
+    camp, _, tot = _period(v)
     if not len(camp):
         st.info("No data for this range.")
         return
     total = float(tot["total_sales"].sum()) if len(tot) else None
-    cur = M.kpis(camp, total_sales=total)
-    rs, re_ = A.compare_periods(start, end)[compare]
-    ref_camp = A.campaign_daily(eng, pids, rs, re_)
-    _, ref_tot = A.sku_daily(eng, pids, rs, re_)
-    ref = M.kpis(ref_camp, total_sales=float(ref_tot["total_sales"].sum()) if len(
-        ref_tot) else None) if len(ref_camp) else {}
-    st.subheader(f"{start:%d %b} to {end:%d %b %Y}")
-    st.caption(f"Compared with {compare}: {rs:%d %b %Y} to {re_:%d %b %Y}")
-    kpi_row(cur, ref, compare)
-
+    st.subheader("Performance")
+    _range_caption(v)
+    kpi_row(M.kpis(camp, total_sales=total), _ref_kpis(v), v.compare)
     daily = M.summarise(camp, ["date"])
     left, right = st.columns([3, 2])
     with left:
-        st.subheader("Spend and ad sales per day")
+        st.markdown("**Spend and ad sales per day**")
         trend_chart(daily)
     with right:
-        st.subheader("ACoS per day")
+        st.markdown("**ACoS per day**")
         acos_chart(daily)
+    if v.brand is None:
+        brand_cards(v, camp, tot)
 
-    tabs = list(st.tabs(["Team chat", "Audit log", "Impact", "Bulk edit", "Brands",
-                         "Campaigns", "Products", "Placements", "Search terms",
-                         "Goals and limits", "Decisions", "Rules", "Cost sheet"]))
-    with tabs.pop(0):
-        chat_tab(eng, pids, accts, None if view.startswith("Agency") else name)
-    with tabs.pop(0):
-        audit_tab(eng, pids, accts)
-    with tabs.pop(0):
-        impact_tab(eng, pids, accts, today)
-    with tabs.pop(0):
-        bulk_tab(eng, pids, accts)
-    ts_acc = A.total_sales_by_account(tot)
-    with tabs[0]:
-        acc = M.summarise(camp, ["profile_id", "account"], total_sales=ts_acc)
-        table(acc.sort_values("spend", ascending=False),
-              ["account", "spend", "ad_sales", "roas", "acos", "tacos", "total_sales",
-               "organic_sales", "orders", "cpc", "ctr", "cvr"])
-    with tabs[1]:
-        c = M.summarise(camp, ["account", "campaign"])
-        table(c.sort_values("spend", ascending=False),
-              ["account", "campaign", "spend", "ad_sales", "roas", "acos", "orders",
-               "impressions", "clicks", "cpc", "ctr", "cvr"])
-    with tabs[2]:
-        if len(ads_sku):
-            sku = M.summarise(ads_sku, ["profile_id", "sku"], total_sales=tot)
-            costs = A.sku_costs(eng, pids)
-            cols = ["sku", "spend", "ad_sales", "total_sales", "organic_sales",
-                    "ad_share_of_sales", "roas", "acos", "tacos", "orders"]
-            if len(costs):
-                sku = M.add_margin_guardrail(sku, M.unit_economics(costs))
-                cols += ["breakeven_acos", "profit_after_ads", "loses_money"]
-                st.caption("Margin guardrail on: break-even ACoS comes from the cost sheet. "
-                           "'Loses money' means ACoS is above break-even.")
-            table(sku.sort_values("spend", ascending=False), cols)
-    with tabs[3]:
-        pl = A.campaign_daily(eng, pids, start, end, by_placement=True)
-        p = M.summarise(pl, ["placement"])
-        table(p, ["placement", "spend", "ad_sales", "roas", "acos", "impressions", "clicks",
-                  "ctr", "cvr", "cpc"])
-    with tabs[4]:
-        stt = A.search_terms(eng, pids, start, min(end, today - timedelta(days=1)))
+
+def _lakh(v) -> str:
+    """Indian short form for big rupee amounts: ₹46.0 L, ₹1.80 Cr."""
+    if v is None or pd.isna(v):
+        return "–"
+    if v >= 1e7:
+        return f"₹{v / 1e7:.2f} Cr"
+    if v >= 1e5:
+        return f"₹{v / 1e5:.1f} L"
+    return INR.format(v)
+
+
+def brand_cards(v: View, camp: pd.DataFrame, tot: pd.DataFrame):
+    """Agency view: one card per brand with its goal, alerts and AdPilot's activity."""
+    from adpilot.engine.goals import load_account_policies
+    from adpilot.engine.monitors import open_alerts
+    st.subheader("Brands")
+    pol = load_account_policies(v.eng)
+    acc = M.summarise(camp, ["profile_id", "account"],
+                      total_sales=A.total_sales_by_account(tot))
+    since = datetime.combine(v.today, datetime.min.time()) - timedelta(hours=24)
+    a = S.audit_log
+    with v.eng.connect() as cx:
+        made = dict(cx.execute(select(a.c.profile_id, func.count()).where(and_(
+            a.c.profile_id.in_(v.pids), a.c.at >= since, a.c.actor == "agent",
+            a.c.status.in_(["executed", "shadow"]))).group_by(a.c.profile_id)).all())
+    cols = st.columns(3)
+    for i, r in enumerate(acc.sort_values("spend", ascending=False).itertuples()):
+        p = pol.get(r.profile_id)
+        goal = p.default_goal if p else None
+        tgt = goal.target_acos() if goal else None
+        alerts = open_alerts(v.eng, r.profile_id)
+        crit = sum(x["severity"] == "critical" for x in alerts)
+        with cols[i % 3].container(border=True):
+            st.markdown(f"#### {r.account}")
+            if p and p.limits.kill_switch:
+                st.error("Kill switch on: AdPilot is paused", icon="⏸️")
+            c1, c2 = st.columns(2)
+            c1.metric("Spend", _lakh(r.spend))
+            c2.metric("Ad sales", _lakh(r.ad_sales))
+            c1.metric("ACoS", fmt_kpi("acos", r.acos))
+            c2.metric("TACoS", fmt_kpi("tacos", getattr(r, "tacos", None)))
+            if goal and goal.kind == "target_tacos":
+                on_goal = (getattr(r, "tacos", None) or 0) <= goal.value * 1.05
+            else:
+                on_goal = tgt is None or r.acos <= tgt * 1.05
+            goal_txt = f" (goal: {goal.describe()})" if goal else ""
+            st.markdown(
+                ((":green[On goal]" if on_goal else ":orange[Off goal]") + goal_txt)
+                + f" · {made.get(r.profile_id, 0)} AdPilot changes in 24 h · "
+                + (f":red[{crit} critical alert{'s' if crit != 1 else ''}]" if crit
+                   else f"{len(alerts)} alert{'s' if len(alerts) != 1 else ''}"))
+
+
+def page_campaigns():
+    v = V
+    st.title(f"Campaigns: {v.title}")
+    camp, _, _ = _period(v)
+    if not len(camp):
+        st.info("No data for this range.")
+        return
+    _range_caption(v)
+    c = M.summarise(camp, ["profile_id", "account", "campaign_id", "campaign"])
+    meta = A.campaigns_meta(v.eng, v.pids)
+    c = c.merge(meta[["campaign_id", "state", "budget", "targeting"]], on="campaign_id",
+                how="left")
+    days = (v.end - v.start).days + 1
+    c["budget_use"] = c["spend"] / days / c["budget"]
+    cols = ["campaign", "state", "targeting", "budget", "budget_use", "spend",
+            "ad_sales", "roas", "acos", "orders", "clicks", "cpc", "ctr", "cvr"]
+    q = st.text_input("Find a campaign", placeholder="Type part of a name")
+    show = c[c["campaign"].str.contains(q, case=False, na=False)] if q else c
+    table(show.sort_values("spend", ascending=False), cols)
+    st.caption("Budget use is average daily spend against today's daily budget. Near 100% "
+               "means the campaign runs out of budget most days.")
+    st.divider()
+    names = show.sort_values("spend", ascending=False)
+    if not len(names):
+        return
+    pick = st.selectbox("Open a campaign", names["campaign_id"].tolist(),
+                        format_func=dict(zip(names["campaign_id"], names["campaign"])).get)
+    campaign_detail(v, camp, pick, c.set_index("campaign_id").loc[pick])
+
+
+def campaign_detail(v: View, camp: pd.DataFrame, cid: str, row):
+    st.subheader(row["campaign"])
+    st.caption(f"{row['account']} · {row['state']} · {row['targeting']} targeting · "
+               f"daily budget {fmt_kpi('spend', row['budget'])}")
+    one = camp[camp["campaign_id"] == cid]
+    kpi_row(M.kpis(one), _ref_kpis(v, cid), v.compare)
+    trend_chart(M.summarise(one, ["date"]))
+    t1, t2, t3 = st.tabs(["Keywords and targets", "Search terms", "AdPilot's changes"])
+    with t1:
+        tp = A.target_perf(v.eng, v.pids, v.start, v.end, cid)
+        if len(tp):
+            target_table(tp.sort_values("spend", ascending=False), with_campaign=False)
+        else:
+            st.info("No keyword or target data in this range.")
+    with t2:
+        stt = A.search_terms(v.eng, v.pids, v.start, v.end)
+        stt = stt[stt["campaign_id"] == cid] if len(stt) else stt
         if len(stt):
-            only = st.radio("Show", ["Top by spend", "Spend with no orders",
-                                     "Best converting"], horizontal=True)
-            if only == "Spend with no orders":
-                stt = stt[stt["orders"] == 0]
-            elif only == "Best converting":
-                stt = stt[stt["clicks"] >= 20].sort_values("cvr", ascending=False)
-            if only != "Best converting":
-                stt = stt.sort_values("spend", ascending=False)
-            table(stt.head(100), ["search_term", "campaign", "spend", "ad_sales", "orders",
-                                  "clicks", "acos", "cvr", "cpc"])
-        st.caption("Search terms come from daily reports, so today is not included.")
-    with tabs[5]:
-        goals_tab(eng, pids)
-    with tabs[6]:
-        decisions_tab(eng, pids)
-    with tabs[7]:
-        rules_tab(eng, pids, accts)
-    with tabs[8]:
-        cost_sheet(eng, pids, accts)
+            table(stt.sort_values("spend", ascending=False).head(100),
+                  ["search_term", "spend", "ad_sales", "orders", "clicks", "acos", "cvr", "cpc"])
+        else:
+            st.info("No search terms in this range.")
+    with t3:
+        audit_tab(v.eng, v.pids, v.accts, campaign_id=cid)
+
+
+TARGET_COLS = {"target": "Keyword or target", "match": "Match", "kind": "Type",
+               "state": "State", "bid": "Bid (₹)", "low": "Suggested low (₹)",
+               "median": "Suggested (₹)", "high": "Suggested high (₹)"}
+
+
+def target_table(df: pd.DataFrame, with_campaign=True):
+    LABELS.update(TARGET_COLS)
+    cols = (["campaign"] if with_campaign else []) + [
+        "target", "match", "state", "bid"] + (["median"] if "median" in df else []) + [
+        "spend", "ad_sales", "acos", "orders", "clicks", "cvr", "cpc"]
+    table(df, cols, money=("spend", "ad_sales"), two_dp=("bid", "median", "cpc"))
+
+
+def page_targets():
+    v = V
+    st.title(f"Keywords and targets: {v.title}")
+    end = min(v.end, v.today - timedelta(days=1))
+    tp = A.target_perf(v.eng, v.pids, v.start, end)
+    if not len(tp):
+        st.info("No keyword or target data in this range.")
+        return
+    _range_caption(v)
+    c1, c2, c3 = st.columns([2, 2, 3])
+    kind = c1.selectbox("Type", ["All", "Keyword", "Product target"])
+    only = c2.selectbox("Show", ["All", "Spend with no orders", "Above the brand's ACoS goal",
+                                 "Paused"])
+    q = c3.text_input("Find", placeholder="keyword, ASIN or campaign")
+    if kind != "All":
+        tp = tp[tp["kind"] == kind]
+    if only == "Spend with no orders":
+        tp = tp[(tp["orders"] == 0) & (tp["spend"] > 0)]
+    elif only == "Paused":
+        tp = tp[tp["state"] == "Paused"]
+    elif only == "Above the brand's ACoS goal":
+        from adpilot.engine.goals import load_account_policies
+        pol = load_account_policies(v.eng)
+        goal = tp["profile_id"].map(lambda p: (pol[p].default_goal.target_acos()
+                                               if p in pol and pol[p].default_goal else None))
+        tp = tp[goal.notna() & (tp["acos"] > goal.astype(float))]
+    if q:
+        tp = tp[tp["target"].str.contains(q, case=False, na=False)
+                | tp["campaign"].str.contains(q, case=False, na=False)]
+    st.caption(f"{len(tp):,} keywords and targets, top 300 by spend. Suggested bids come "
+               "from Amazon.")
+    target_table(tp.sort_values("spend", ascending=False).head(300))
+
+
+def page_products():
+    v = V
+    st.title(f"Products: {v.title}")
+    _, ads_sku, tot = _period(v)
+    if not len(ads_sku):
+        st.info("No product data in this range.")
+        return
+    _range_caption(v)
+    sku = M.summarise(ads_sku, ["profile_id", "sku"], total_sales=tot)
+    costs = A.sku_costs(v.eng, v.pids)
+    cols = ["sku", "spend", "ad_sales", "total_sales", "organic_sales",
+            "ad_share_of_sales", "roas", "acos", "tacos", "orders"]
+    if len(costs):
+        sku = M.add_margin_guardrail(sku, M.unit_economics(costs))
+        cols += ["breakeven_acos", "profit_after_ads", "loses_money"]
+        st.caption("Margin guardrail on: break-even ACoS comes from the cost sheet. "
+                   "'Loses money' means ACoS is above break-even.")
+    table(sku.sort_values("spend", ascending=False), cols)
+
+
+def page_placements():
+    v = V
+    st.title(f"Placements: {v.title}")
+    _range_caption(v)
+    pl = A.campaign_daily(v.eng, v.pids, v.start, v.end, by_placement=True)
+    if not len(pl):
+        st.info("No data for this range.")
+        return
+    p = M.summarise(pl, ["placement"])
+    table(p, ["placement", "spend", "ad_sales", "roas", "acos", "impressions", "clicks",
+              "ctr", "cvr", "cpc"])
+
+
+def page_search_terms():
+    v = V
+    st.title(f"Search terms: {v.title}")
+    _range_caption(v)
+    stt = A.search_terms(v.eng, v.pids, v.start, min(v.end, v.today - timedelta(days=1)))
+    if not len(stt):
+        st.info("No search terms in this range.")
+        return
+    only = st.radio("Show", ["Top by spend", "Spend with no orders", "Best converting"],
+                    horizontal=True)
+    if only == "Spend with no orders":
+        stt = stt[stt["orders"] == 0]
+    elif only == "Best converting":
+        stt = stt[stt["clicks"] >= 20].sort_values("cvr", ascending=False)
+    if only != "Best converting":
+        stt = stt.sort_values("spend", ascending=False)
+    table(stt.head(200), ["search_term", "campaign", "spend", "ad_sales", "orders",
+                          "clicks", "acos", "cvr", "cpc"])
+    st.caption("Search terms come from daily reports, so today is not included.")
+
+
+def page_chat():
+    st.title("Team chat")
+    chat_tab(V.eng, V.pids, V.accts, V.brand)
+
+
+def page_activity():
+    st.title(f"Activity: {V.title}")
+    t1, t2 = st.tabs(["Changes made", "Decisions"])
+    with t1:
+        audit_tab(V.eng, V.pids, V.accts)
+    with t2:
+        decisions_tab(V.eng, V.pids)
+
+
+def page_impact():
+    st.title(f"Impact: {V.title}")
+    impact_tab(V.eng, V.pids, V.accts, V.today)
+
+
+def page_goals():
+    st.title("Goals and limits")
+    goals_tab(V.eng, V.pids)
+
+
+def page_rules():
+    st.title("Rules")
+    rules_tab(V.eng, V.pids, V.accts)
+
+
+def page_bulk():
+    st.title("Bulk edit")
+    bulk_tab(V.eng, V.pids, V.accts)
+
+
+def page_costs():
+    st.title("Cost sheet")
+    cost_sheet(V.eng, V.pids, V.accts)
+
+
+PAGES = [  # (sidebar section, page, url path, title, Material icon)
+    ("", page_overview, "", "Overview", "dashboard"),
+    ("AdPilot", page_chat, "chat", "Team chat", "forum"),
+    ("AdPilot", page_activity, "activity", "Activity", "history"),
+    ("AdPilot", page_impact, "impact", "Impact", "insights"),
+    ("Performance", page_campaigns, "campaigns", "Campaigns", "campaign"),
+    ("Performance", page_targets, "targets", "Keywords and targets", "key"),
+    ("Performance", page_products, "products", "Products", "inventory_2"),
+    ("Performance", page_placements, "placements", "Placements", "view_quilt"),
+    ("Performance", page_search_terms, "search_terms", "Search terms", "search"),
+    ("Settings", page_goals, "goals", "Goals and limits", "flag"),
+    ("Settings", page_rules, "rules", "Rules", "rule"),
+    ("Settings", page_bulk, "bulk", "Bulk edit", "edit_note"),
+    ("Settings", page_costs, "costs", "Cost sheet", "payments"),
+]
+
+
+def main():
+    global V
+    st.markdown(CSS, unsafe_allow_html=True)
+    st.logo(str(Path(__file__).with_name("logo.svg")), size="large")
+    eng = engine()
+    accts = A.accounts(eng)
+    if not len(accts):
+        st.info("No accounts yet. Run the pipeline setup first: "
+                "`python -m adpilot.pipeline.worker --setup --cycles 1`.")
+        return
+    sections: dict[str, list] = {}
+    for section, fn, path, title, icon in PAGES:
+        sections.setdefault(section, []).append(st.Page(
+            fn, title=title, icon=f":material/{icon}:", default=path == "",
+            **({"url_path": path} if path else {})))
+    nav = st.navigation(sections, expanded=True)
+    V = sidebar(eng, accts, latest_day(eng))
+    if not get_settings().writes_allowed:
+        st.info("**Shadow mode:** AdPilot is connected read-only. It decides and logs what it "
+                "would change, but sends nothing to Amazon. Set ADPILOT_AMAZON_WRITES=true "
+                "to let it act.")
+    nav.run()
+
 
 
 @st.cache_resource
@@ -381,10 +661,12 @@ def chat_tab(eng, pids, accts, brand):
         st.rerun()
 
 
-def audit_tab(eng, pids, accts):
+def audit_tab(eng, pids, accts, campaign_id: str | None = None):
     from adpilot.chat import describe
     from adpilot.execute.executor import audit_rows
     rows = audit_rows(eng, pids, limit=1000)
+    if campaign_id:
+        rows = [r for r in rows if str(r.get("campaign_id")) == str(campaign_id)]
     if not rows:
         st.info("AdPilot hasn't changed anything yet.")
         return
@@ -396,7 +678,8 @@ def audit_tab(eng, pids, accts):
                         r["actor"].removeprefix("user:"),
                         "Amazon request id": r["api_request_id"]} for r in rows])
     status = st.multiselect("Status", ["executed", "shadow", "blocked", "failed", "reverted"],
-                            ["executed", "shadow", "blocked", "failed", "reverted"])
+                            ["executed", "shadow", "blocked", "failed", "reverted"],
+                            key=f"audit_status_{campaign_id}")
     st.dataframe(df[df["Status"].isin(status)], hide_index=True, width="stretch",
                  column_config={"Change": st.column_config.TextColumn(width="large")})
     st.caption("Every change AdPilot makes, blocks or reverts, newest first. Revert a change "
