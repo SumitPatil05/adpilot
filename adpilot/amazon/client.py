@@ -18,7 +18,7 @@ import logging
 import time
 from collections.abc import Iterator
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 
 import httpx
 
@@ -37,6 +37,7 @@ ENTITY = {
     "keywords": ("spKeyword", "keywords"),
     "targets": ("spTargetingClause", "targetingClauses"),
     "negativeKeywords": ("spNegativeKeyword", "negativeKeywords"),
+    "negativeTargets": ("spNegativeTargetingClause", "negativeTargetingClauses"),
     "productAds": ("spProductAd", "productAds"),
 }
 
@@ -330,6 +331,46 @@ class AmazonAdsClient:
             token = (r.get("pagination") or {}).get("nextToken")
             if not token:
                 return out
+
+    def search_query_performance(self, sp_refresh_token: str, asins: list[str],
+                                 week_start: date, poll_s: float = 15,
+                                 max_polls: int = 40) -> list[dict]:
+        """Brand Analytics Search Query Performance for one Sunday-Saturday week
+        (createReport, poll, getReportDocument, download). Needs the Brand Analytics role.
+        ASINs go in batches that fit Amazon's 200-character limit."""
+        out = []
+        batches, cur = [], []
+        for a in asins:
+            if len(" ".join([*cur, a])) > 200:
+                batches.append(cur)
+                cur = []
+            cur.append(a)
+        if cur:
+            batches.append(cur)
+        base = f"{self._sp_base()}/reports/2021-06-30"
+        for batch in batches:
+            body = {"reportType": "GET_BRAND_ANALYTICS_SEARCH_QUERY_PERFORMANCE_REPORT",
+                    "marketplaceIds": ["A21TJRUUN4KGV"],
+                    "dataStartTime": week_start.isoformat(),
+                    "dataEndTime": (week_start + timedelta(days=6)).isoformat(),
+                    "reportOptions": {"reportPeriod": "WEEK", "asin": " ".join(batch)}}
+            rid = self._request("POST", f"{base}/reports", sp_refresh_token=sp_refresh_token,
+                                json=body).json()["reportId"]
+            for _ in range(max_polls):
+                st = self._request("GET", f"{base}/reports/{rid}",
+                                   sp_refresh_token=sp_refresh_token).json()
+                if st["processingStatus"] in ("DONE", "CANCELLED", "FATAL"):
+                    break
+                time.sleep(poll_s)
+            if st["processingStatus"] != "DONE":
+                continue  # CANCELLED = no data for that week; FATAL = nothing to download
+            doc = self._request("GET", f"{base}/documents/{st['reportDocumentId']}",
+                                sp_refresh_token=sp_refresh_token).json()
+            raw = self.http.get(doc["url"]).content
+            if doc.get("compressionAlgorithm") == "GZIP":
+                raw = gzip.decompress(raw)
+            out += json.loads(raw).get("dataByAsin", [])
+        return out
 
     def featured_offers(self, sp_refresh_token: str, asins: list[str]) -> dict[str, dict]:
         """getCompetitiveSummary (batches of 20): who holds the featured offer (Buy Box)

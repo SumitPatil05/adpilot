@@ -17,6 +17,7 @@ import pandas as pd
 from adpilot.engine import data as D
 from adpilot.engine.decisions import Decision
 from adpilot.engine.goals import AccountPolicy, EffectiveLimits
+from adpilot.engine.pacing import pace_monthly, run_flights
 
 DEAD_BAND = 0.10  # no bid change if ACoS is within 10% of target
 NO_ORDER_SPEND_MULT = 2.0  # cut a no-order target after spending 2 target-orders' worth
@@ -218,7 +219,10 @@ def optimise_budgets(ctx: Context) -> list[Decision]:
     ceiling_total = baseline * lim.daily_spend_ceiling_pct
     headroom = ceiling_total - baseline
     raises, donors = [], []
+    paced = getattr(ctx, "paced_campaigns", set())
     for cid, r in df.iterrows():
+        if cid in paced:
+            continue  # its own monthly budget sets its daily budget
         ok, _ = ctx.p.can_change(cid)
         t, goal_text = ctx.target_acos(cid)
         g = ctx.p.goal_for(cid)
@@ -227,7 +231,15 @@ def optimise_budgets(ctx: Context) -> list[Decision]:
         meets_goal = r.acos14 is not None and t is not None and r.acos14 <= t
         if g is not None and g.kind == "spend_cap":
             meets_goal = meets_goal and r.budget < g.value
-        if ok and runs_out and meets_goal:
+        if ok and runs_out and meets_goal and getattr(ctx, "pace_over", False):
+            out.append(Decision(
+                profile_id=ctx.p.profile_id, module="budget", entity_type="campaign",
+                entity_id=cid, campaign_id=cid, action="set_budget", current_value=r.budget,
+                trigger="budget runs out while meeting the goal", goal=goal_text,
+                label=ctx.campaign_name(cid), status="skipped", skip_reason=(
+                    "The brand is on pace to overspend its monthly budget, so budget "
+                    "raises wait."), evidence={"capped_days_7": int(r.capped)}))
+        elif ok and runs_out and meets_goal:
             raises.append((cid, r, t, goal_text))
         elif ok and r.util < DONOR_UTILISATION and r.capped == 0:
             donors.append((cid, r))
@@ -409,4 +421,6 @@ def _hours(hs: list[int]) -> str:
     return ", ".join(f"{h:02d}:00" for h in hs[:6]) + ("…" if len(hs) > 6 else "")
 
 
-OPTIMISERS = (optimise_bids, optimise_budgets, optimise_placements, learn_daypart)
+# pacing runs first: it tells the budget optimiser whether the month is over pace
+OPTIMISERS = (pace_monthly, run_flights, optimise_bids, optimise_budgets, optimise_placements,
+              learn_daypart)

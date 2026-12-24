@@ -107,7 +107,17 @@ ceiling, protected campaigns, kill switch); a brand can only make limits stricte
 - `goals.py`: per-campaign and per-brand goals (target ACoS, ROAS, TACoS, daily spend
   cap, growth) and brand hard limits.
 - `optimise.py`: bids, budget pacing and reallocation, placement adjustments, dayparting.
-- `targeting.py`: search-term harvesting, negatives, custom rules (rule builder in the app).
+- `targeting.py`: search-term harvesting, negatives, custom rules (rule builder in the app),
+  and the same for product pages: a competitor ASIN that converts through an auto
+  campaign becomes a product target, one that spends without selling becomes a negative
+  product target.
+- `pacing.py`: monthly budgets per brand or campaign. Forecasts month-end spend (sale days
+  weighted), trims the least efficient campaigns when the month heads over budget, holds
+  budget raises, and runs flights (campaigns that switch on and off on set dates).
+- `share.py`: share of voice. Top-of-search impression share per keyword (Ads reports)
+  and Brand Analytics Search Query Performance (impression, click and purchase share per
+  search query, weekly, Selling Partner API). When a rival bids on a brand's own name,
+  AdPilot raises those bids one capped step a day and alerts the team.
 - `monitors.py`: anomaly alerts (conversion crash, click-through drop, CPC jump, spend
   spike, campaign stopped serving, out of budget), stock-aware actions (cut bids when
   stock is low, pause at stock-out, resume on restock) and event mode (ramp budgets
@@ -144,6 +154,28 @@ ceiling, protected campaigns, kill switch); a brand can only make limits stricte
   cross-negatives, or brand defence). Both pass the same hard limits and audit log.
 - **Proof run** (`adpilot/proof.py`): a simulated month, AdPilot against a once-a-day
   human baseline; see below.
+- **Reports** (`adpilot/reports.py`, page "Reports"): a one-page PDF per brand for a
+  client or a boss, and an Excel workbook with every campaign, search term, product and
+  AdPilot change. Every table in the dashboard also has an Excel download.
+
+## AdPilot for other AI agents (MCP)
+
+`adpilot/mcp_server.py` makes AdPilot an MCP server, so another AI agent (Claude Desktop,
+Claude Code, an agency's own agent) can read AdPilot's data and act through it:
+
+```bash
+pip install -e ".[mcp]"
+python -m adpilot.mcp_server                                   # read-only
+ADPILOT_MCP_WRITES=true python -m adpilot.mcp_server --client "Agency agent"
+```
+
+For Claude Desktop, add it under `mcpServers` in `claude_desktop_config.json` with
+`"command": "python", "args": ["-m", "adpilot.mcp_server"]` and the same `ADPILOT_*`
+environment as the worker. Read tools: brands, KPIs, comparisons, rankings, explanations
+of a change, alerts, AdPilot's recent changes, budget pace, share of voice. Change tools
+(only with `ADPILOT_MCP_WRITES=true`): bids, budgets, pause or enable, negative keywords,
+undo. Every change passes the same hard limits as AdPilot's own, is in the audit log
+with the client's name, and can be reverted.
 
 ## Connecting the real Amazon Ads API (Phase D)
 
@@ -204,6 +236,14 @@ Phase D (real Amazon Ads API)
 - [x] 14. Real-mode configuration, shadow mode, Marketing Stream over SQS, contract tests,
   connect and health-check script
 - [ ] Live run: one real test account syncs and passes the health check (waiting for API access)
+
+After the build order (features from the Skai, Pacvue and Hector comparison)
+- [x] Learning from undos and team notes (preferences)
+- [x] Monthly budget pacing, month-end forecast and flights
+- [x] Downloadable PDF and Excel reports
+- [x] Product (ASIN) harvesting and negative product targets
+- [x] Share of voice and brand-term defence
+- [x] MCP server for other AI agents
 
 ## Proof run results (simulated month, rerun 2026-12-21)
 

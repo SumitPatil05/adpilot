@@ -4,7 +4,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 WORKDIR /app
 COPY pyproject.toml README.md ./
 COPY adpilot ./adpilot
-RUN pip install --no-cache-dir -e ".[ui]"   # editable: the demo runs from /app, where .streamlit is
+RUN pip install --no-cache-dir -e ".[ui,mcp]"   # editable: the demo runs from /app, where .streamlit is
 COPY .streamlit ./.streamlit
 COPY DEMO.md ./
 RUN useradd --create-home adpilot

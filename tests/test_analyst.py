@@ -77,7 +77,8 @@ def test_ten_questions_with_correct_figures(db, analyst):
     # 1. KPI for a brand over a relative period
     cost, sales, _ = camp_sums(db, [VOLTRA], YDAY - timedelta(days=6), YDAY)
     ans = a.ask("What was Voltra's ACoS over the last 7 days?").text
-    assert pct(cost / sales) in ans and inr(cost) in ans
+    # the tools round ratios to 4 places, which can tip the last digit at .x5
+    assert pct(round(cost / sales, 4)) in ans and inr(cost) in ans
 
     # 2. Month against the month before
     c1, s1, _ = camp_sums(db, [KELVORA], date(2026, 11, 1), date(2026, 11, 30))

@@ -68,7 +68,8 @@ METRIC_COLUMNS = {
     "purchases30d": "orders", "unitsSoldClicks7d": "units", "unitsSoldClicks14d": "units",
     "sales7d": "sales", "sales1d": "sales", "sales14d": "sales", "sales30d": "sales",
 }
-DERIVED = {"clickThroughRate", "costPerClick", "acosClicks7d", "roasClicks7d"}
+DERIVED = {"clickThroughRate", "costPerClick", "acosClicks7d", "roasClicks7d",
+           "topOfSearchImpressionShare"}
 PLACEMENT_NAMES = {"TOP_OF_SEARCH": "Top of Search on-Amazon",
                    "REST_OF_SEARCH": "Other on-Amazon",
                    "PRODUCT_PAGE": "Detail Page on-Amazon"}
@@ -82,8 +83,13 @@ SP_ENTITIES = {
     "keywords": ("keywords", "keywordId", "keywords", "spKeyword"),
     "targets": ("targets", "targetId", "targetingClauses", "spTargetingClause"),
     "negativeKeywords": ("negatives", "keywordId", "negativeKeywords", "spNegativeKeyword"),
+    "negativeTargets": ("negative_targets", "targetId", "negativeTargetingClauses",
+                        "spNegativeTargetingClause"),
     "productAds": ("product_ads", "adId", "productAds", "spProductAd"),
 }
+
+
+SUCCESS_KEY = {"targets": "targetingClause", "negativeTargets": "negativeTargetingClause"}
 
 
 def _err(status: int, code: str, details: str, headers: dict | None = None):
@@ -266,8 +272,7 @@ def create_app(**kwargs) -> FastAPI:
                 try:
                     ent = (_create(entity, item, pid) if create else _update(entity, item, pid))
                     success.append({"index": i, id_field: getattr(ent, id_field),
-                                    entity[:-1] if entity != "targets" else
-                                    "targetingClause": ent.to_api()})
+                                    SUCCESS_KEY.get(entity, entity[:-1]): ent.to_api()})
                 except ValueError as e:
                     errors.append({"index": i, "errors": [{"errorType": "INVALID_ARGUMENT",
                                                            "errorValue": {"message": str(e)}}]})
@@ -318,7 +323,15 @@ def create_app(**kwargs) -> FastAPI:
         return ent
 
     def _create(entity: str, item: dict, pid: int):
-        from .world import AdGroup, Campaign, Keyword, NegativeKeyword, ProductAd, Target
+        from .world import (
+            AdGroup,
+            Campaign,
+            Keyword,
+            NegativeKeyword,
+            NegativeTarget,
+            ProductAd,
+            Target,
+        )
         w = st.world
         if entity == "campaigns":
             name = str(item.get("name", "")).strip()
@@ -382,6 +395,20 @@ def create_app(**kwargs) -> FastAPI:
             ent = Target(w.new_id(), cid, str(agid), "MANUAL", expr,
                          _bid(item.get("bid", w.ad_groups[str(agid)].defaultBid)), state)
             w.targets[ent.targetId] = ent
+        elif entity == "negativeTargets":
+            expr = item.get("expression")
+            if not agid or not expr or expr[0].get("type") not in ("ASIN_SAME_AS",
+                                                                   "ASIN_BRAND_SAME_AS"):
+                raise ValueError("adGroupId and an ASIN_SAME_AS or ASIN_BRAND_SAME_AS "
+                                 "expression are required")
+            val = str(expr[0].get("value", "")).upper()
+            if any(n.adGroupId == str(agid) and n.state != "ARCHIVED"
+                   and str(n.expression[0].get("value", "")).upper() == val
+                   for n in w.negative_targets.values()):
+                raise ValueError("duplicate negative target")
+            ent = NegativeTarget(w.new_id(), cid, str(agid),
+                                 [{"type": expr[0]["type"], "value": val}], state)
+            w.negative_targets[ent.targetId] = ent
         else:
             raise ValueError(f"creating {entity} is not supported by the mock yet")
         return ent
@@ -414,7 +441,7 @@ def create_app(**kwargs) -> FastAPI:
                     (f" {val} " in f" {q.text} " if typ.endswith("PHRASE_MATCH")
                      else words <= set(q.text.split())))]
             elif typ == "ASIN_SAME_AS":
-                match = [q for q in w.queries if q.text == f"asin:{val}"]
+                match = [q for q in w.queries if q.text.lower() == f"asin:{val}"]
             else:
                 match = [q for q in qs if q.kind != "junk"]
             if not match:
@@ -538,9 +565,9 @@ def create_app(**kwargs) -> FastAPI:
         if cfg.get("timeUnit") == "DAILY":
             keys = ["date", *keys]
         g = f.groupby(keys, as_index=False)[["impressions", "clicks", "cost", "orders",
-                                             "units", "sales"]].sum()
-        if rtype == "spSearchTerm":
-            g = g[~g["query"].str.startswith("asin:")]
+                                             "units", "sales", "tos_imps", "tos_avail"]].sum()
+        if rtype == "spSearchTerm":  # product pages show as the ASIN, in lower case
+            g["query"] = [x[5:].lower() if x.startswith("asin:") else x for x in g["query"]]
         out = []
         ads_by_ag = {(a.adGroupId, a.sku): a for a in w.product_ads.values()}
         for row in g.to_dict("records"):
@@ -586,6 +613,9 @@ def create_app(**kwargs) -> FastAPI:
             rec["costPerClick"] = round(cost / clicks, 2) if clicks else 0.0
             rec["acosClicks7d"] = round(100 * cost / sales, 2) if sales else None
             rec["roasClicks7d"] = round(sales / cost, 2) if cost else None
+            rec["topOfSearchImpressionShare"] = (
+                round(min(row["tos_imps"] / row["tos_avail"], 1.0), 4)
+                if rtype == "spTargeting" and row["tos_avail"] > 0 else None)
             out.append({c: rec.get(c) for c in cols})
         if st.config["corrupt_reports"] and out:  # fault injection: malformed rows
             for i in range(0, len(out), 3):
@@ -794,6 +824,60 @@ def create_app(**kwargs) -> FastAPI:
         return {"responses": out}
 
     # ------------------------------------------------------ simulator admin
+    # ------------------------------------------------- SP-API Reports (Brand Analytics)
+    sp_reports: dict[str, dict] = {}
+
+    @app.post("/reports/2021-06-30/reports")
+    def sp_create_report(request: Request, body: dict = Body(...)):
+        sp_auth(request)
+        if body.get("reportType") != "GET_BRAND_ANALYTICS_SEARCH_QUERY_PERFORMANCE_REPORT":
+            raise HTTPException(400, "Only the Search Query Performance report is mocked")
+        opts = body.get("reportOptions") or {}
+        asins = str(opts.get("asin", "")).split()
+        if opts.get("reportPeriod") != "WEEK" or not asins or len(" ".join(asins)) > 200:
+            raise HTTPException(400, "reportOptions need reportPeriod WEEK and up to 200 "
+                                     "characters of space-separated ASINs")
+        try:
+            start = date.fromisoformat(str(body["dataStartTime"])[:10])
+            end = date.fromisoformat(str(body["dataEndTime"])[:10])
+        except (KeyError, ValueError):
+            raise HTTPException(400, "dataStartTime and dataEndTime are required") from None
+        if start.weekday() != 6 or end != start + timedelta(days=6):
+            raise HTTPException(400, "A WEEK report runs Sunday to Saturday")
+        if end >= st.market.now.date():
+            raise HTTPException(400, "That week has not finished yet")
+        rid = str(uuid.uuid4().int)[:11]
+        with st.lock:
+            data = st.market.search_query_performance(asins, start, end)
+        sp_reports[rid] = {"spec": body, "data": data}
+        return JSONResponse({"reportId": rid}, status_code=202)
+
+    @app.get("/reports/2021-06-30/reports/{rid}")
+    def sp_get_report(rid: str, request: Request):
+        sp_auth(request)
+        if rid not in sp_reports:
+            raise HTTPException(404, "Report not found")
+        return {"reportId": rid, "reportType": sp_reports[rid]["spec"]["reportType"],
+                "processingStatus": "DONE", "reportDocumentId": f"amzn1.doc.{rid}"}
+
+    @app.get("/reports/2021-06-30/documents/{doc}")
+    def sp_get_document(doc: str, request: Request):
+        sp_auth(request)
+        rid = doc.removeprefix("amzn1.doc.")
+        if rid not in sp_reports:
+            raise HTTPException(404, "Document not found")
+        base = str(request.base_url).rstrip("/")
+        return {"reportDocumentId": doc, "url": f"{base}/_mock/spdocs/{rid}"}
+
+    @app.get("/_mock/spdocs/{rid}")
+    def sp_download(rid: str):
+        r = sp_reports.get(rid)
+        if r is None:
+            raise HTTPException(404, "Document not found")
+        return {"reportSpecification": {"reportType": r["spec"]["reportType"],
+                                        "reportOptions": r["spec"]["reportOptions"]},
+                "dataByAsin": r["data"]}
+
     @app.get("/_mock/state")
     def state():
         m = st.market
@@ -862,7 +946,8 @@ def create_app(**kwargs) -> FastAPI:
               & (f.date <= pd.Timestamp(endDate))]
         g = f.groupby(["date", "campaign_id", "ad_group_id", "target_kind", "target_id",
                        "query", "sku", "asin", "placement"], as_index=False)[
-            ["impressions", "clicks", "cost", "orders", "units", "sales"]].sum()
+            ["impressions", "clicks", "cost", "orders", "units", "sales", "tos_imps",
+             "tos_avail"]].sum()
         g["date"] = g["date"].dt.strftime("%Y-%m-%d")
         return Response(gzip.compress(g.to_json(orient="records").encode()),
                         media_type="application/x-gzip")

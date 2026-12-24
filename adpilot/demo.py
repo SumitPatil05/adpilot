@@ -98,13 +98,57 @@ def build(base_db: str, mock_port: int, say=print) -> None:
     from adpilot.engine.goals import seed_demo_goals
     seed_demo_goals(pipe.db)
     start = clock.now()
-    for after, sc in EVENTS:
+    seed_demo_pacing(pipe.db, start)
+    for after, sc in [*EVENTS, *_brand_attack(pipe.db)]:
         r = pipe.api.http.post("/_mock/scenarios", json=sc | {
             "start": (start + timedelta(hours=after)).isoformat()})
         r.raise_for_status()
     say(f"Running AdPilot for {HOURS} simulated hours (one cycle per hour)...")
     worker.main(["--cycles", str(HOURS), "--advance-hours", "1"], built=(pipe, clock))
     say("Demo ready.")
+
+
+PACE_FACTORS = {"Voltra": 0.85, "Kelvora Kitchen": 1.0, "Mirevo Grooming": 1.25}
+
+
+def _brand_attack(db) -> list:
+    """From day 2, a rival bids hard on Kelvora's brand-name searches."""
+    from adpilot import analytics as A
+    from adpilot.engine.share import branded_keywords
+    acc = A.accounts(db)
+    kel = acc[acc["name"] == "Kelvora Kitchen"]
+    if not len(kel):
+        return []
+    pid = int(kel["profile_id"].iloc[0])
+    terms = sorted(set(branded_keywords(db, pid, "Kelvora Kitchen")["keyword"].str.lower()))
+    return [(48, {"id": "demo-brand", "name": "bid_war",
+                  "params": {"profile_id": pid, "queries": terms, "factor": 2.6}})] if terms \
+        else []
+
+
+def seed_demo_pacing(db, start) -> None:
+    """Monthly budgets that put one brand over pace, one on pace and one under, plus a
+    flight that starts two days into the demo."""
+    import calendar
+
+    from adpilot import analytics as A
+    from adpilot.engine import pacing as P
+    today = start.date()
+    month_days = calendar.monthrange(today.year, today.month)[1]
+    accts = A.accounts(db)
+    for pid, name in zip(accts["profile_id"], accts["name"]):
+        f = P.forecast(db, int(pid), 1.0, today)
+        amount = round(f.run_rate * month_days * PACE_FACTORS.get(name, 1.0), -4)
+        if amount:
+            P.set_budget(db, int(pid), today, amount, by="user:Demo", now=start)
+    kel = accts[accts["name"] == "Kelvora Kitchen"]["profile_id"]
+    if len(kel):
+        m = A.campaigns_meta(db, [int(kel.iloc[0])])
+        m = m[m["state"] == "Enabled"].sort_values("name")
+        if len(m):
+            P.add_flight(db, int(kel.iloc[0]), m["campaign_id"].iloc[0],
+                         today + timedelta(days=2), today + timedelta(days=20), "user:Demo",
+                         start, note="New Year sale")
 
 
 def serve(env: dict, ui_port: int) -> None:

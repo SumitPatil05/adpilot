@@ -64,6 +64,19 @@ Pick the opening that fits the room:
    search terms that never sell. Its ACoS was higher (11.6% vs 9.9%) because it spends up
    to each brand's goal; the extra spend came in at 16% ACoS, inside every goal.
 
+## What agencies ask for (optional, 2 minutes)
+
+10. **Budgets and pacing**: each brand's month-to-date spend against its monthly budget,
+    with the month-end forecast. Kelvora is heading over; AdPilot is trimming its least
+    efficient campaigns. The New Year sale flight switches its campaign on and off by date.
+11. **Share of voice**: Kelvora's top-of-search share on its own brand name fell when a
+    rival started bidding on it (planted from day 2). AdPilot raised those bids and
+    alerted the team. Below that, Brand Analytics shows each brand's share of impressions,
+    clicks and purchases per search.
+12. **Reports**: prepare a brand's one-page PDF and Excel workbook, ready to send a client.
+13. If they use AI agents of their own: AdPilot is also an MCP server, so their agent
+    can read its data and act through it, inside the same limits and audit log.
+
 ## Questions you will get
 
 - **Is this live on Amazon?** Not yet: this is the mock API. The real connection is
@@ -75,8 +88,10 @@ Pick the opening that fits the room:
 - **Does it use AI?** Decisions are rules and statistics you can audit. Claude writes the
   explanations, briefs and chat answers (offline templates in this demo).
 - **What can't it do yet?** Catch a conversion drop on one product that has no listing
-  cause (such as a bad review) in under about a day; Sponsored Brands and Display;
-  connect to Slack or Teams (it has its own team chat for now).
+  cause (such as a bad review) in under about a day; Sponsored Brands and Display; DSP
+  and Amazon Marketing Cloud; organic rank tracking (Amazon has no official API for it,
+  so share of voice uses Brand Analytics instead); connect to Slack or Teams (it has its
+  own team chat for now).
 
 ## Close
 

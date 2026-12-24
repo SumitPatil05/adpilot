@@ -24,7 +24,7 @@ MAX_WINDOW = timedelta(days=7)
 SETTLE = timedelta(hours=73)  # late conversions arrive up to 72 h after the click
 MIN_CLICKS = 20  # below this in either window the verdict is "too early"
 MEASURED = ("set_bid", "set_budget", "set_placement_top", "set_state", "create_keyword",
-            "create_negative")
+            "create_negative", "create_target", "create_negative_target")
 
 
 def windows(at: datetime, now: datetime) -> tuple[tuple, tuple] | None:
@@ -82,9 +82,9 @@ def _search_term_spend(cx, pid: int, campaign_id: str, term: str, start: date,
 
 def _verdict(r: dict, b: dict, a: dict) -> str:
     act = r["action"]
-    if act == "create_negative":
+    if act in ("create_negative", "create_negative_target"):
         return "helped" if r.get("blocked_spend_per_day", 0) > 0 else "neutral"
-    if act == "create_keyword":
+    if act in ("create_keyword", "create_target"):
         if a["clicks"] < MIN_CLICKS:
             return "too early"
         return "helped" if a["orders"] > 0 else "hurt"
@@ -139,9 +139,12 @@ def action_impact(db: Engine, now: datetime, profile_ids: list[int] | None = Non
                 out.append({**row, "verdict": "too early"})
                 continue
             (bs, be), (as_, ae) = w
-            if r["action"] == "create_negative":
+            if r["action"] in ("create_negative", "create_negative_target"):
                 term = (r["label"] or "").split("'")[1] if "'" in (r["label"] or "") else \
                     r["label"]
+                if r["action"] == "create_negative_target":
+                    term = str((r["after"] or {}).get("expression", [{}])[0].get(
+                        "value", term)).lower()
                 d0 = r["at"].date()
                 cost_b, sales_b = _search_term_spend(cx, r["profile_id"], r["campaign_id"],
                                                      term, d0 - timedelta(days=14), d0)
@@ -155,6 +158,8 @@ def action_impact(db: Engine, now: datetime, profile_ids: list[int] | None = Non
                 col, ids = h.c.campaign_id, [str(r["campaign_id"] or r["entity_id"])]
             elif r["action"] == "create_keyword":
                 col, ids = h.c.target_id, [str((r["after"] or {}).get("keywordId"))]
+            elif r["action"] == "create_target":
+                col, ids = h.c.target_id, [str((r["after"] or {}).get("targetId"))]
             else:
                 col, ids = h.c.target_id, [str(r["entity_id"])]
             fh = first_hour.get(r["profile_id"])
@@ -236,7 +241,8 @@ def weekly_report(db: Engine, profile_id: int, week_end: date, now: datetime) ->
     verdicts = imp["verdict"].value_counts().to_dict() if len(imp) else {}
     by_action = (imp.groupby("action")["verdict"].value_counts().unstack(fill_value=0)
                  .to_dict("index") if len(imp) else {})
-    neg = imp[imp["action"] == "create_negative"] if len(imp) else imp
+    neg = imp[imp["action"].isin(["create_negative", "create_negative_target"])] if len(
+        imp) else imp
     blocked = float(neg["blocked_spend_per_day"].sum()) if len(neg) and \
         "blocked_spend_per_day" in neg else 0.0
     judged = verdicts.get("helped", 0) + verdicts.get("hurt", 0) + verdicts.get("neutral", 0)

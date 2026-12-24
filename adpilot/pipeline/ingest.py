@@ -44,13 +44,14 @@ ENTITY_TYPES = {  # API entity -> (stored type, id field)
     "keywords": ("keyword", "keywordId"),
     "targets": ("target", "targetId"),
     "negativeKeywords": ("negativeKeyword", "keywordId"),
+    "negativeTargets": ("negativeTarget", "targetId"),
     "productAds": ("productAd", "adId"),
 }
 METRICS = ["impressions", "clicks", "cost", "purchases7d", "unitsSoldClicks7d", "sales7d"]
 REPORTS = {
     # reportTypeId: (groupBy, extra columns)
     "spTargeting": (["targeting"], ["campaignId", "adGroupId", "keywordId", "keywordType",
-                                    "targeting", "matchType"]),
+                                    "targeting", "matchType", "topOfSearchImpressionShare"]),
     "spSearchTerm": (["searchTerm"], ["campaignId", "adGroupId", "keywordId", "searchTerm"]),
     "spCampaigns": (["campaign", "campaignPlacement"], ["campaignId",
                                                          "placementClassification"]),
@@ -65,6 +66,11 @@ STREAM_STALE_AFTER = timedelta(hours=2)
 REPORT_STALE_AFTER_DAYS = 2
 REPORT_EVERY = timedelta(hours=6)
 RECONCILE_TOLERANCE = 0.03
+
+
+def _term(q: str) -> str:
+    """Simulator history names product pages "asin:B0..."; reports show the ASIN in lower case."""
+    return q[5:].lower() if q.startswith("asin:") else q
 
 
 # ------------------------------------------------------------------- clocks
@@ -419,9 +425,11 @@ class Pipeline:
             base = {"profile_id": profile_id, "date": date.fromisoformat(str(r["date"])),
                     "campaign_id": str(r["campaignId"]), "source": source, "pulled_at": now, **m}
             if rtype == "spTargeting":
+                tis = _num(r.get("topOfSearchImpressionShare"))
                 base |= {"target_id": str(r["keywordId"]), "ad_group_id": str(r.get("adGroupId")),
                          "target_kind": r.get("keywordType"), "targeting": r.get("targeting"),
-                         "match_type": r.get("matchType")}
+                         "match_type": r.get("matchType"),
+                         "top_is": None if tis is None else round(min(max(tis, 0.0), 1.0), 4)}
             elif rtype == "spSearchTerm":
                 base |= {"target_id": str(r["keywordId"]), "search_term": r["searchTerm"],
                          "ad_group_id": str(r.get("adGroupId"))}
@@ -479,17 +487,17 @@ class Pipeline:
             keys = {
                 "spTargeting": ((d, r["target_id"]), {"campaign_id": r["campaign_id"],
                                 "ad_group_id": r["ad_group_id"], "target_kind": kind}),
-                "spSearchTerm": ((d, r["target_id"], r["query"]), {
+                "spSearchTerm": ((d, r["target_id"], _term(r["query"])), {
                     "campaign_id": r["campaign_id"], "ad_group_id": r["ad_group_id"]}),
                 "spCampaigns": ((d, r["campaign_id"], r["placement"]), {}),
                 "spAdvertisedProduct": ((d, r["ad_group_id"], r["sku"]), {
                     "campaign_id": r["campaign_id"], "asin": r["asin"]}),
             }
             for rtype, (k, extra) in keys.items():
-                if rtype == "spSearchTerm" and r["query"].startswith("asin:"):
-                    continue
-                cur = acc[rtype].setdefault(k, [extra, [0, 0, 0.0, 0, 0, 0.0]])
+                cur = acc[rtype].setdefault(k, [extra, [0, 0, 0.0, 0, 0, 0.0], [0.0, 0.0]])
                 cur[1] = [a + b for a, b in zip(cur[1], m)]
+                cur[2][0] += r.get("tos_imps", 0) or 0
+                cur[2][1] += r.get("tos_avail", 0) or 0
         names = ["impressions", "clicks", "cost", "orders", "units", "sales"]
         n = 0
         for rtype, data in acc.items():
@@ -498,7 +506,9 @@ class Pipeline:
             out = [{"profile_id": profile_id, **dict(zip(pk, k)), **extra,
                     **{c: (round(v, 2) if c in ("cost", "sales") else int(v))
                        for c, v in zip(names, ms)}, "source": "backfill", "pulled_at": now}
-                   for k, (extra, ms) in data.items()]
+                   | ({"top_is": round(min(tos[0] / tos[1], 1.0), 4) if tos[1] > 0 else None}
+                      if rtype == "spTargeting" else {})
+                   for k, (extra, ms, tos) in data.items()]
             if rtype == "spCampaigns":
                 for o in out:
                     o["campaign_id"] = o["campaign_id"]
@@ -594,6 +604,51 @@ class Pipeline:
                          "featured_price": off["price"] if off else None})
         return self._upsert(S.listing_status, rows, ["profile_id", "observed_at", "sku"]), 0
 
+    SQP_WEEKS = 8  # weeks of Search Query Performance kept filled
+
+    def pull_search_queries(self, account: dict):
+        """Brand Analytics Search Query Performance, weekly: fills any of the last
+        SQP_WEEKS complete weeks not stored yet."""
+        from adpilot.engine.share import week_bounds
+        token = self._sp_token(account)
+        if not token:
+            return 0, 0
+        pid = account["profile_id"]
+        with self.db.connect() as cx:
+            have = set(cx.execute(select(func.distinct(S.search_query_share.c.week_start))
+                                  .where(S.search_query_share.c.profile_id == pid)).scalars())
+            asins = sorted(set(cx.execute(select(S.entities.c.data["asin"].as_string()).where(
+                and_(S.entities.c.profile_id == pid,
+                     S.entities.c.entity_type == "productAd"))).scalars()) - {None})
+        if not asins:
+            return 0, 0
+        last_start, _ = week_bounds(self.clock_now.date())
+        n = 0
+        for i in range(self.SQP_WEEKS):
+            ws = last_start - timedelta(weeks=i)
+            if ws in have:
+                continue
+            try:
+                data = self.api.search_query_performance(token, asins, ws)
+            except AmazonAPIError as e:
+                if e.status == 403:  # no Brand Analytics role (brand not registered)
+                    return n, 0
+                raise
+            rows = [{"profile_id": pid, "week_start": ws, "asin": r["asin"],
+                     "search_query": r["searchQueryData"]["searchQuery"],
+                     "query_volume": r["searchQueryData"]["searchQueryVolume"],
+                     "total_impressions": r["impressionData"]["totalQueryImpressionCount"],
+                     "asin_impressions": r["impressionData"]["asinImpressionCount"],
+                     "total_clicks": r["clickData"]["totalClickCount"],
+                     "asin_clicks": r["clickData"]["asinClickCount"],
+                     "total_purchases": r["purchaseData"]["totalPurchaseCount"],
+                     "asin_purchases": r["purchaseData"]["asinPurchaseCount"],
+                     "pulled_at": self.clock_now}
+                    for r in data]
+            n += self._upsert(S.search_query_share, rows,
+                              ["profile_id", "week_start", "asin", "search_query"]) if rows else 0
+        return n, 0
+
     def _skus(self, profile_id: int) -> list[str]:
         with self.db.connect() as cx:
             return sorted(set(cx.execute(select(S.entities.c.name).where(and_(
@@ -642,6 +697,7 @@ class Pipeline:
                           lambda pid=pid: self.pull_bid_recommendations(pid))
             self._run(pid, "inventory", None, lambda a=a: self.pull_inventory(a))
             self._run(pid, "listings", None, lambda a=a: self.pull_listings(a))
+            self._run(pid, "search_queries", None, lambda a=a: self.pull_search_queries(a))
         alerts = self.health_check()
         self._now = None
         return {"at": today.isoformat(), "alerts_open": alerts}

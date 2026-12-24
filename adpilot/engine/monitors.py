@@ -25,6 +25,7 @@ from adpilot import sales_calendar as cal
 from adpilot.engine import data as D
 from adpilot.engine.decisions import Decision
 from adpilot.engine.optimise import Context, _inr
+from adpilot.engine.share import watch_brand_terms
 from adpilot.store import schema as S
 
 MODULE = "monitor"
@@ -180,7 +181,8 @@ def _reshaped_by_adpilot(ctx: Context) -> set[str]:
         rows = cx.execute(select(t.c.campaign_id, t.c.evidence, t.c.action,
                                  t.c.current_value, t.c.proposed_value).where(and_(
             t.c.profile_id == ctx.p.profile_id, t.c.status == "executed", or_(
-                and_(t.c.action.in_(["create_negative", "create_keyword"]),
+                and_(t.c.action.in_(["create_negative", "create_keyword", "create_target",
+                                     "create_negative_target"]),
                      t.c.created_at >= ctx.now - timedelta(days=7)),
                 and_(t.c.action.in_(["set_bid", "set_state", "set_placement_top"]),
                      t.c.created_at >= ctx.now - timedelta(hours=48)))))).all()
@@ -190,7 +192,8 @@ def _reshaped_by_adpilot(ctx: Context) -> set[str]:
         src = (ev or {}).get("source_campaign_id")
         if src:
             out.add(str(src))
-        if action == "create_keyword" or (action == "set_bid" and _f(new) > _f(cur)):
+        if action in ("create_keyword", "create_target") or (
+                action == "set_bid" and _f(new) > _f(cur)):
             pushed.add(str(cid))
     # campaigns for the same product compete for the same searches: a higher bid in the
     # Exact campaign can take all of the Broad campaign's traffic, as intended
@@ -858,7 +861,8 @@ def watch_protected(ctx: Context) -> list[Decision]:
     return []
 
 
-MONITORS = (watch_anomalies, watch_stock, watch_listings, watch_events, watch_protected)
+MONITORS = (watch_anomalies, watch_stock, watch_listings, watch_events, watch_protected,
+            watch_brand_terms)
 
 
 # ------------------------------------------------------------ alert storage

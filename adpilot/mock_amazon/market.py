@@ -60,6 +60,10 @@ class Scenario:
 BUY_BOX_LOST_SHARE = 0.15  # share of sales the seller keeps after losing the Buy Box
 
 
+# share of a query's searches that show the product in organic results (Brand Analytics)
+ORGANIC_SHARE = {"branded": 0.9, "generic": 0.04, "longtail": 0.08, "junk": 0.005}
+
+
 def _sig(x):
     return 1.0 / (1.0 + np.exp(-x))
 
@@ -115,12 +119,16 @@ class Market:
             if ad.state == "ENABLED":
                 ag_skus.setdefault(ad.adGroupId, []).append(ad.sku)
         negs = [n for n in w.negatives.values() if n.state == "ENABLED"]
+        neg_asins = {(n.adGroupId, str(n.expression[0].get("value", "")).upper())
+                     for n in w.negative_targets.values() if n.state == "ENABLED"}
 
         def live(campaign_id, ad_group_id):
             c, ag = w.campaigns[campaign_id], w.ad_groups[ad_group_id]
             return c.state == "ENABLED" and ag.state == "ENABLED" and ad_group_id in ag_skus
 
         def negated(q, campaign_id, ad_group_id):
+            if q.kind == "pt":
+                return (ad_group_id, q.text[5:].upper()) in neg_asins
             for n in negs:
                 if n.campaignId != campaign_id or (n.adGroupId and n.adGroupId != ad_group_id):
                     continue
@@ -257,8 +265,12 @@ class Market:
         orders = rng.binomial(clicks.astype(int), np.clip(np.stack([cvr0, cvr], -1), 0, 0.9))
         units = orders + rng.binomial(orders, 0.08)
         sales = units * arr["price"][None, :, None]
+        # top-of-search slots this ad was eligible for (first page of results): what
+        # Amazon's "top-of-search impression share" divides by
+        tos_avail = np.where(pt, 0.0, S * 0.3) * served
         return {"impressions": imp.astype(int), "clicks": clicks.astype(int),
-                "cost": np.round(cost, 2), "orders": orders, "units": units, "sales": sales}
+                "cost": np.round(cost, 2), "orders": orders, "units": units, "sales": sales,
+                "tos_avail": tos_avail}
 
     def _query_arrays(self):
         qs = self.world.queries
@@ -282,6 +294,10 @@ class Market:
         })
         for k in ("impressions", "clicks", "cost", "orders", "units", "sales"):
             df[k] = res[k][ti, qi, pi]
+        # eligible top-of-search slots, counted once per query and time
+        first = ~pd.Series(list(zip(ti, qi))).duplicated().to_numpy()
+        df["tos_avail"] = np.where(first, res["tos_avail"][ti, qi], 0.0)
+        df["tos_imps"] = np.where(df["placement"] == "TOP_OF_SEARCH", df["impressions"], 0)
         df["granularity"] = granularity
         # Settlement tranches: part of each conversion only shows up after 24 h / 72 h.
         for col in ("orders", "units"):
@@ -512,6 +528,54 @@ class Market:
             df[col] = (df[col] - np.where(hide_d1, df[f"{col}_d1"], 0)
                        - np.where(hide_d3, df[f"{col}_d3"], 0))
         return df
+
+    # ------------------------------------------- Brand Analytics (Search Query Perf.)
+
+    def search_query_performance(self, asins: list[str], start: date, end: date) -> list[dict]:
+        """dataByAsin rows for a Sunday-Saturday week: per query, the market's totals and
+        this ASIN's impressions, clicks and purchases (its ads plus organic results)."""
+        w = self.world
+        by_asin = {p.asin: (b, p) for b in w.brands.values() for p in b.products.values()}
+        days = [start + timedelta(days=i) for i in range((end - start).days + 1)]
+        seas = sum(self._season(d)[0] for d in days)
+        f = self.facts()
+        f = f[(f["date"] >= pd.Timestamp(start)) & (f["date"] <= pd.Timestamp(end))]
+        ads = f.groupby(["asin", "query"])[["impressions", "clicks", "orders"]].sum()
+        out = []
+        for asin in asins:
+            if asin not in by_asin:
+                continue
+            b, p = by_asin[asin]
+            for q in w.queries:
+                if q.profile_id != b.profile_id or q.sku != p.sku or q.kind == "pt":
+                    continue
+                vol = q.daily_searches * seas
+                if vol < 1:
+                    continue
+                a = ads.loc[(asin, q.text)] if (asin, q.text) in ads.index else None
+                org_imp = vol * ORGANIC_SHARE.get(q.kind, 0.05) * (
+                    0 if p.stock <= 0 else self.buy_box_share(p.sku))
+                # a brand-name search shows few other products; a generic one many
+                per_search = 3 if q.kind == "branded" else 12
+                org_clk = org_imp * 0.9 / per_search  # the average click rate on the page
+                imp = int(org_imp + (a["impressions"] if a is not None else 0))
+                clk = int(org_clk + (a["clicks"] if a is not None else 0))
+                buy = int(org_clk * q.cvr + (a["orders"] if a is not None else 0))
+                tot_imp, tot_clk, tot_buy = int(vol * per_search), int(vol * 0.9), int(
+                    vol * 0.06)
+                out.append({
+                    "startDate": start.isoformat(), "endDate": end.isoformat(), "asin": asin,
+                    "searchQueryData": {"searchQuery": q.text, "searchQueryScore": 0,
+                                        "searchQueryVolume": int(vol)},
+                    "impressionData": {"totalQueryImpressionCount": tot_imp,
+                                       "asinImpressionCount": imp,
+                                       "asinImpressionShare": round(imp / tot_imp, 4)},
+                    "clickData": {"totalClickCount": tot_clk, "asinClickCount": clk,
+                                  "asinClickShare": round(clk / tot_clk, 4) if tot_clk else 0},
+                    "purchaseData": {"totalPurchaseCount": tot_buy, "asinPurchaseCount": buy,
+                                     "asinPurchaseShare": round(buy / tot_buy, 4)
+                                     if tot_buy else 0}})
+        return out
 
     def sales(self) -> pd.DataFrame:
         if self._sales_cache is None:

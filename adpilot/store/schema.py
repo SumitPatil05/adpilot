@@ -95,6 +95,7 @@ fact_target_daily = Table(
     Column("targeting", String),
     Column("match_type", String),
     *_measures(),
+    Column("top_is", Numeric(7, 4)),  # top-of-search impression share (Amazon's metric)
     Column("source", String, nullable=False),  # report | backfill
     Column("pulled_at", DateTime, nullable=False),
 )
@@ -194,6 +195,22 @@ listing_status = Table(  # Selling Partner API: listing health and Buy Box, each
     Column("has_buy_box", Boolean),  # None when nobody holds it (e.g. out of stock)
     Column("featured_seller", String),
     Column("featured_price", Numeric(14, 2)),
+)
+
+search_query_share = Table(  # Brand Analytics Search Query Performance, weekly per ASIN
+    "search_query_share", metadata,
+    Column("profile_id", BigInteger, primary_key=True),
+    Column("week_start", Date, primary_key=True),  # Sunday
+    Column("asin", String, primary_key=True),
+    Column("search_query", String, primary_key=True),
+    Column("query_volume", BigInteger),
+    Column("total_impressions", BigInteger),
+    Column("asin_impressions", BigInteger),
+    Column("total_clicks", BigInteger),
+    Column("asin_clicks", BigInteger),
+    Column("total_purchases", BigInteger),
+    Column("asin_purchases", BigInteger),
+    Column("pulled_at", DateTime, nullable=False),
 )
 
 pull_runs = Table(
@@ -399,6 +416,29 @@ preferences = Table(  # standing team preferences AdPilot respects (from undos, 
     Column("active", Boolean, nullable=False, default=True),
 )
 
+monthly_budgets = Table(  # what a brand (campaign_id "") or campaign may spend in a month
+    "monthly_budgets", metadata,
+    Column("profile_id", BigInteger, primary_key=True),
+    Column("campaign_id", String, primary_key=True),  # "" = the whole brand
+    Column("month", Date, primary_key=True),  # first day of the month
+    Column("amount", Float, nullable=False),
+    Column("updated_by", String),
+    Column("updated_at", DateTime, nullable=False),
+)
+
+flights = Table(  # campaigns that should only run between two dates
+    "flights", metadata,
+    Column("id", BigInteger, primary_key=True, autoincrement=True),
+    Column("profile_id", BigInteger, nullable=False, index=True),
+    Column("campaign_id", String, nullable=False),
+    Column("start_date", Date, nullable=False),
+    Column("end_date", Date, nullable=False),
+    Column("note", Text),
+    Column("created_by", String),
+    Column("created_at", DateTime, nullable=False),
+    Column("active", Boolean, nullable=False, default=True),
+)
+
 FACT_TABLES = {
     "spTargeting": fact_target_daily,
     "spSearchTerm": fact_search_term_daily,
@@ -411,5 +451,13 @@ def make_engine(url: str) -> Engine:
     return create_engine(url, pool_pre_ping=True, future=True)
 
 
+# columns added after a table first shipped: create_all does not add them to old databases
+LATER_COLUMNS = [("fact_target_daily", "top_is", "numeric(7,4)")]
+
+
 def create_all(engine: Engine) -> None:
     metadata.create_all(engine)
+    from sqlalchemy import text
+    with engine.begin() as cx:
+        for table, col, typ in LATER_COLUMNS:
+            cx.execute(text(f"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS {col} {typ}"))

@@ -33,6 +33,17 @@ def template(d: Decision) -> str:
         return (f"Adding {label} as an exact keyword at ₹{v['bid']:,.2f}: it {d.trigger}."
                 + (f" Goal: {d.goal}." if d.goal else "")
                 + (f" Expected effect: {d.expected_effect}." if d.expected_effect else ""))
+    elif d.action == "create_target":
+        v = d.proposed_value
+        return (f"Adding product page {label} as a product target at ₹{v['bid']:,.2f}: it "
+                f"{d.trigger}." + (f" Goal: {d.goal}." if d.goal else "")
+                + (f" Expected effect: {d.expected_effect}." if d.expected_effect else ""))
+    elif d.action == "create_negative_target":
+        head = (f"Blocking product page {label} in this ad group {d.trigger}."
+                if d.trigger.startswith("so ") else
+                f"Blocking product page {label} in this ad group: it {d.trigger}.")
+        return head + (
+            f" Expected effect: {d.expected_effect}." if d.expected_effect else "")
     elif d.action == "create_negative":
         if d.trigger.startswith("so "):
             head = f"Adding {label} as a negative exact keyword {d.trigger}."

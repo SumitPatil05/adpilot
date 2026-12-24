@@ -9,6 +9,7 @@ and an optional margin guardrail from a cost sheet entered here.
 """
 from __future__ import annotations
 
+import io
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -136,6 +137,19 @@ def table(df: pd.DataFrame, cols: list[str], money=("spend", "ad_sales", "total_
             cfg[c] = st.column_config.Column(label)
     st.dataframe(show, column_config=cfg, hide_index=True, width="stretch",
                  height=min(38 + 35 * len(show), 640))
+    _excel_button(df[cols].rename(columns=LABELS), "_".join(cols[:2]))
+
+
+def _excel_button(df: pd.DataFrame, name: str):
+    """Excel download under a table (the table's own toolbar already offers CSV)."""
+    n = st.session_state["_xl_n"] = st.session_state.get("_xl_n", 0) + 1
+    buf = io.BytesIO()
+    with pd.ExcelWriter(buf, engine="openpyxl") as xw:
+        df.to_excel(xw, index=False, sheet_name="AdPilot")
+    st.download_button("Excel", buf.getvalue(), f"adpilot_{name}_{V.start:%Y%m%d}-"
+                       f"{V.end:%Y%m%d}.xlsx", icon=":material/download:", key=f"xl{n}",
+                       mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                       type="tertiary")
 
 
 def trend_chart(daily: pd.DataFrame):
@@ -371,6 +385,24 @@ def brand_cards(v: View, camp: pd.DataFrame, tot: pd.DataFrame):
                 + f" · {made.get(r.profile_id, 0)} AdPilot changes in 24 h · "
                 + (f":red[{crit} critical alert{'s' if crit != 1 else ''}]" if crit
                    else f"{len(alerts)} alert{'s' if len(alerts) != 1 else ''}"))
+            _pace_line(v, r.profile_id)
+
+
+def _inr(v) -> str:
+    return "–" if v is None or pd.isna(v) else f"₹{v:,.0f}"
+
+
+def _pace_line(v: View, pid: int):
+    from adpilot.engine import pacing as P
+    budget = P.budgets_for(v.eng, pid, v.today).get("")
+    if not budget:
+        return
+    f = P.forecast(v.eng, pid, budget, v.today)
+    tone = {"over": "orange", "under": "blue", "on": "green"}[f.status]
+    word = {"over": "Over pace", "under": "Under pace", "on": "On pace"}[f.status]
+    st.progress(min(f.spent / budget, 1.0),
+                text=f":{tone}[{word}] for {v.today:%B}: {_lakh(f.spent)} of {_lakh(budget)} "
+                     f"spent, heading for {_lakh(f.projected)}")
 
 
 def page_campaigns():
@@ -476,6 +508,106 @@ def page_targets():
     target_table(tp.sort_values("spend", ascending=False).head(300))
 
 
+def page_share():
+    from adpilot.engine import share as SH
+    v = V
+    st.title(f"Share of voice: {v.title}")
+    st.caption("How much of the shelf your brands hold, from Amazon's own numbers: the "
+               "top-of-search impression share of each keyword (Ads reports, daily) and your "
+               "share of each search's impressions, clicks and purchases, ads and organic "
+               "together (Brand Analytics Search Query Performance, weekly).")
+    names = dict(zip(v.accts["profile_id"], v.accts["name"]))
+    start = v.end - timedelta(days=29)
+    st.subheader("Your own brand searches")
+    st.caption("Top-of-search share on keywords that contain the brand's name. A sudden drop "
+               "means another brand is bidding on your name; AdPilot raises those bids and "
+               "raises an alert.")
+    rows = []
+    for pid in v.pids:
+        kws = SH.branded_keywords(v.eng, pid, names[pid])
+        if not len(kws):
+            continue
+        d = SH.top_share_daily(v.eng, [pid], start, v.end, kws["target_id"].tolist())
+        for day, g in d.groupby("date"):
+            rows.append({"date": pd.Timestamp(day), "brand": names[pid],
+                         "share": SH.weighted_share(g)})
+    if rows:
+        df = pd.DataFrame(rows)
+        st.altair_chart(alt.Chart(df).mark_line(strokeWidth=2, point=True).encode(
+            x=alt.X("date:T", title=None),
+            y=alt.Y("share:Q", title="Top-of-search share", axis=alt.Axis(format="%"),
+                    scale=alt.Scale(domain=[0, 1])),
+            color=alt.Color("brand:N", title=None),
+            tooltip=["brand:N", alt.Tooltip("date:T", format="%d %b"),
+                     alt.Tooltip("share:Q", format=".0%")]).properties(height=260),
+            use_container_width=True)
+    else:
+        st.info("No brand keywords with top-of-search data yet.")
+
+    st.subheader("Keywords: top-of-search share")
+    d = SH.top_share_daily(v.eng, v.pids, v.end - timedelta(days=13), v.end)
+    if len(d):
+        cut = v.end - timedelta(days=6)
+        cur = d[d["date"] >= cut].groupby(["profile_id", "target_id", "targeting"]).apply(
+            lambda g: pd.Series({"impressions": g["impressions"].sum(),
+                                 "spend": g["cost"].sum(), "share": SH.weighted_share(g)}),
+            include_groups=False)
+        prev = d[d["date"] < cut].groupby(["profile_id", "target_id", "targeting"]).apply(
+            lambda g: pd.Series({"share_before": SH.weighted_share(g)}), include_groups=False)
+        t = cur.join(prev).reset_index()
+        t["brand"] = t["profile_id"].map(names)
+        t["change"] = (t["share"] - t["share_before"]) * 100
+        t["spend"] = t["spend"].round(0)
+        t = t.sort_values("spend", ascending=False).head(40)
+        st.dataframe(t[["brand", "targeting", "impressions", "spend", "share", "change"]],
+                     hide_index=True, width="stretch", column_config={
+                         "brand": "Brand", "targeting": "Keyword or target",
+                         "impressions": st.column_config.NumberColumn("Impressions (7 d)",
+                                                                      format="localized"),
+                         "spend": st.column_config.NumberColumn("Spend (7 d)",
+                                                                format="localized"),
+                         "share": st.column_config.ProgressColumn(
+                             "Top-of-search share", min_value=0, max_value=1, format="percent"),
+                         "change": st.column_config.NumberColumn("Change (points)",
+                                                                 format="%+.0f")})
+        _excel_button(t[["brand", "targeting", "impressions", "spend", "share", "change"]],
+                      "top_of_search_share")
+    st.subheader("Search queries: your share of the shelf")
+    q = SH.query_share(v.eng, v.pids)
+    if not len(q):
+        st.info("No Brand Analytics data yet. It needs a brand registered in Amazon Brand "
+                "Registry and arrives once a week.")
+        return
+    weeks = sorted(q["week_start"].unique())
+    last = q[q["week_start"] == weeks[-1]].copy()
+    if len(weeks) > 1:
+        prev = q[q["week_start"] == weeks[-2]][["profile_id", "search_query",
+                                                "purchase_share"]]
+        last = last.merge(prev, on=["profile_id", "search_query"], how="left",
+                          suffixes=("", "_before"))
+        last["purchase_change"] = (last["purchase_share"] - last["purchase_share_before"]) * 100
+    else:
+        last["purchase_change"] = None
+    last["brand"] = last["profile_id"].map(names)
+    last = last.sort_values("query_volume", ascending=False)
+    st.caption(f"Week of {pd.Timestamp(weeks[-1]):%d %b %Y} (Sunday to Saturday), compared "
+               f"with the week before.")
+    cols = ["brand", "search_query", "query_volume", "impression_share", "click_share",
+            "purchase_share", "purchase_change"]
+    st.dataframe(last[cols], hide_index=True, width="stretch", column_config={
+        "brand": "Brand", "search_query": "Search query",
+        "query_volume": st.column_config.NumberColumn("Searches", format="localized"),
+        "impression_share": st.column_config.ProgressColumn(
+            "Impression share", min_value=0, max_value=1, format="percent"),
+        "click_share": st.column_config.ProgressColumn(
+            "Click share", min_value=0, max_value=1, format="percent"),
+        "purchase_share": st.column_config.ProgressColumn(
+            "Purchase share", min_value=0, max_value=1, format="percent"),
+        "purchase_change": st.column_config.NumberColumn("Purchase share change (points)",
+                                                         format="%+.1f")})
+    _excel_button(last[cols], "search_query_share")
+
+
 def page_products():
     v = V
     st.title(f"Products: {v.title}")
@@ -549,6 +681,44 @@ def page_impact():
     impact_tab(V.eng, V.pids, V.accts, V.today)
 
 
+def page_reports():
+    from adpilot import reports as R
+    v = V
+    st.title("Reports")
+    st.caption("A one-page PDF to send a client or your boss, and an Excel workbook with "
+               "every campaign, search term, product and AdPilot change. The period is the "
+               "date range in the sidebar, compared with the period just before it.")
+    names = dict(zip(v.accts["profile_id"], v.accts["name"]))
+    for pid in v.pids:
+        with st.container(border=True):
+            st.markdown(f"#### {names[pid]}")
+            st.caption(f"{v.start:%d %b} to {v.end:%d %b %Y}")
+            key = (pid, v.start, v.end)
+            done = st.session_state.setdefault("_reports", {})
+            if key not in done:
+                if not st.button("Prepare report", key=f"prep{pid}"):
+                    continue
+                with st.spinner("Preparing..."):
+                    r = R.brand_report(v.eng, pid, v.start, v.end, now=_now(v))
+                    done[key] = (r, R.to_pdf(r), R.to_xlsx(r))
+            r, pdf, xlsx = done[key]
+            for line in R.summary_lines(r):
+                st.markdown(f"- {line.replace('Rs ', '₹')}")
+            stem = f"{names[pid].replace(' ', '_')}_{v.start:%Y%m%d}-{v.end:%Y%m%d}"
+            c1, c2, _ = st.columns([1, 1, 3])
+            c1.download_button("PDF report", pdf, f"{stem}.pdf", "application/pdf",
+                               icon=":material/picture_as_pdf:", key=f"pdf{pid}",
+                               type="primary")
+            c2.download_button(
+                "Excel report", xlsx, f"{stem}.xlsx",
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                icon=":material/table_view:", key=f"xlsx{pid}")
+
+
+def _now(v: View) -> datetime:
+    return datetime.combine(v.today, datetime.min.time()) + timedelta(hours=23)
+
+
 def page_goals():
     st.title("Goals and limits")
     goals_tab(V.eng, V.pids)
@@ -557,6 +727,136 @@ def page_goals():
 def page_rules():
     st.title("Rules")
     rules_tab(V.eng, V.pids, V.accts)
+
+
+def page_pacing():
+    import altair as alt
+
+    from adpilot.engine import pacing as P
+    v = V
+    st.title("Budgets and pacing")
+    st.caption("Give each brand a monthly budget and AdPilot paces daily budgets to land on "
+               "it: it trims the least efficient campaigns when the month is heading over, "
+               "and frees budget raises when it is heading under. Campaigns with their own "
+               "monthly budget get a daily budget of what is left per day. Sale days count "
+               "for more, so a Prime Day spike is planned for, not cut.")
+    names = dict(zip(v.accts["profile_id"], v.accts["name"]))
+    month = st.date_input("Month", v.today, key="pc_month", format="DD/MM/YYYY")
+    month = P.month_start(month)
+    current = month == P.month_start(v.today)
+    for pid in v.pids:
+        budgets = P.budgets_for(v.eng, pid, month)
+        with st.container(border=True):
+            st.markdown(f"#### {names[pid]}")
+            c1, c2 = st.columns([2, 3])
+            amt = c1.number_input(f"Monthly budget for {month:%B %Y} (₹, 0 = none)",
+                                  min_value=0, step=10_000, key=f"mb{pid}{month}",
+                                  value=int(budgets.get("", 0)))
+            if amt != int(budgets.get("", 0)) and c1.button("Save", key=f"mbs{pid}{month}"):
+                P.set_budget(v.eng, pid, month, amt, by="user:Team")
+                st.rerun()
+            b = budgets.get("")
+            if not b or not current:
+                c2.caption("Set a budget to see the month-end forecast." if not b else
+                           "Forecasts are shown for the current month.")
+                continue
+            f = P.forecast(v.eng, pid, b, v.today)
+            word = {"over": "Heading over budget", "under": "Heading under budget",
+                    "on": "On pace"}[f.status]
+            m1, m2, m3, m4 = c2.columns(4)
+            m1.metric("Spent", _lakh(f.spent))
+            m2.metric("Forecast", _lakh(f.projected), f"{f.pace - 1:+.0%}",
+                      delta_color="off", help="Where spend lands at month end at the "
+                      "current run rate, against the budget")
+            m3.metric("Run rate", _inr(f.run_rate), help="Average daily spend, last 7 days")
+            m4.metric("Room/day", _inr(f.ideal_daily),
+                      help="What a normal day may spend from today to land on the budget")
+            c2.markdown({"over": ":orange", "under": ":blue", "on": ":green"}[f.status]
+                        + f"[{word}] · {f.days_left} days left in {v.today:%B}")
+            days = P.daily_spend(v.eng, pid, month, v.today)
+            if len(days):
+                d = days.groupby("date")["spend"].sum().reset_index()
+                d["kind"] = "Actual"
+                d["cum"] = d["spend"].cumsum()
+                fut = [v.today + timedelta(days=i) for i in range(1, f.days_left)]
+                cum, rows = float(f.spent), []
+                for x in fut:
+                    cum += f.run_rate * P.day_weight(x)
+                    rows.append({"date": x, "cum": cum, "kind": "Forecast"})
+                if rows:
+                    rows.insert(0, {"date": v.today, "cum": float(f.spent), "kind": "Forecast"})
+                chart_df = pd.concat([d[["date", "cum", "kind"]], pd.DataFrame(rows)])
+                chart_df["date"] = pd.to_datetime(chart_df["date"])
+                line = alt.Chart(chart_df).mark_line(strokeWidth=2).encode(
+                    x=alt.X("date:T", title=None),
+                    y=alt.Y("cum:Q", title="Spend this month (₹)"),
+                    color=alt.Color("kind:N", title=None, scale=alt.Scale(
+                        domain=["Actual", "Forecast"], range=["#2a78d6", "#9aa4b1"])),
+                    strokeDash=alt.condition(alt.datum.kind == "Forecast",
+                                             alt.value([5, 4]), alt.value([1, 0])),
+                    tooltip=[alt.Tooltip("date:T", format="%d %b"), "kind:N",
+                             alt.Tooltip("cum:Q", format=",.0f", title="₹ so far")])
+                rule = alt.Chart(pd.DataFrame({"b": [b]})).mark_rule(
+                    color="#c2410c", strokeDash=[2, 2]).encode(y="b:Q")
+                st.altair_chart((line + rule).properties(height=220), use_container_width=True)
+                st.caption("Dashed orange line: the monthly budget.")
+            camp_b = {k: a for k, a in budgets.items() if k}
+            if camp_b:
+                cn = A.entity_names(v.eng, "campaign")
+                st.markdown("**Campaign monthly budgets**")
+                for cid, a in camp_b.items():
+                    cf = P.forecast(v.eng, pid, a, v.today, cid)
+                    st.markdown(f"- {cn.get(cid, cid)}: {_inr(cf.spent)} of {_inr(a)} spent, "
+                                f"forecast {_inr(cf.projected)} ({cf.status} pace)")
+            with st.expander("Give a campaign its own monthly budget"):
+                m = A.campaigns_meta(v.eng, [pid]).sort_values("name")
+                cid = st.selectbox("Campaign", m["campaign_id"].tolist(), key=f"cbc{pid}",
+                                   format_func=dict(zip(m["campaign_id"], m["name"])).get)
+                ca = st.number_input("Monthly budget (₹, 0 removes it)", min_value=0,
+                                     step=5_000, key=f"cba{pid}",
+                                     value=int(budgets.get(cid, 0)))
+                if st.button("Save campaign budget", key=f"cbs{pid}"):
+                    P.set_budget(v.eng, pid, month, ca, campaign_id=cid, by="user:Team")
+                    st.rerun()
+
+    st.subheader("Flights")
+    st.caption("A flighted campaign runs only between its dates. AdPilot switches it on when "
+               "the flight starts and pauses it when the flight ends.")
+    fl = P.flights_for(v.eng, v.pids)
+    cn = A.entity_names(v.eng, "campaign")
+    if not fl:
+        st.info("No flights yet.")
+    for f in fl:
+        with st.container(border=True):
+            left, right = st.columns([6, 1])
+            live = f["start_date"] <= v.today <= f["end_date"]
+            left.markdown(f"**{cn.get(f['campaign_id'], f['campaign_id'])}** · "
+                          f"{f['start_date']:%d %b} to {f['end_date']:%d %b %Y} · "
+                          + (":green[running now]" if live else
+                             ":gray[ended]" if f["end_date"] < v.today else ":blue[upcoming]")
+                          + (f"  \n{f['note']}" if f["note"] else ""))
+            if right.button("Remove", key=f"rmfl{f['id']}"):
+                P.remove_flight(v.eng, f["id"])
+                st.rerun()
+    with st.container(border=True):
+        c1, c2 = st.columns(2)
+        brand = c1.selectbox("Brand", [names[p] for p in v.pids], key="fl_brand")
+        pid = next(p for p in v.pids if names[p] == brand)
+        m = A.campaigns_meta(v.eng, [pid]).sort_values("name")
+        cid = c2.selectbox("Campaign", m["campaign_id"].tolist(), key="fl_c",
+                           format_func=dict(zip(m["campaign_id"], m["name"])).get)
+        c3, c4, c5 = st.columns([1, 1, 2])
+        start = c3.date_input("Starts", v.today, key="fl_s", format="DD/MM/YYYY")
+        end = c4.date_input("Ends", v.today + timedelta(days=7), key="fl_e",
+                            format="DD/MM/YYYY")
+        note = c5.text_input("Note (optional)", key="fl_n", placeholder="e.g. New Year sale")
+        if st.button("Add flight", type="primary", key="fl_add"):
+            if end < start:
+                st.error("The flight ends before it starts.")
+            else:
+                P.add_flight(v.eng, pid, cid, start, end, "user:Team", datetime.now(),
+                             note or None)
+                st.rerun()
 
 
 def page_preferences():
@@ -659,12 +959,15 @@ PAGES = [  # (sidebar section, page, url path, title, Material icon)
     ("AdPilot", page_chat, "chat", "Team chat", "forum"),
     ("AdPilot", page_activity, "activity", "Activity", "history"),
     ("AdPilot", page_impact, "impact", "Impact", "insights"),
+    ("AdPilot", page_reports, "reports", "Reports", "description"),
     ("Performance", page_campaigns, "campaigns", "Campaigns", "campaign"),
     ("Performance", page_targets, "targets", "Keywords and targets", "key"),
     ("Performance", page_products, "products", "Products", "inventory_2"),
     ("Performance", page_placements, "placements", "Placements", "view_quilt"),
     ("Performance", page_search_terms, "search_terms", "Search terms", "search"),
+    ("Performance", page_share, "share", "Share of voice", "pie_chart"),
     ("Settings", page_goals, "goals", "Goals and limits", "flag"),
+    ("Settings", page_pacing, "pacing", "Budgets and pacing", "savings"),
     ("Settings", page_rules, "rules", "Rules", "rule"),
     ("Settings", page_preferences, "preferences", "Preferences", "thumbs_up_down"),
     ("Settings", page_bulk, "bulk", "Bulk edit", "edit_note"),

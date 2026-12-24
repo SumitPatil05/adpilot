@@ -16,8 +16,9 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-ui = ["streamlit>=1.40", "altair>=5"]  # the dashboard
+ui = ["streamlit>=1.40", "altair>=5", "openpyxl>=3.1", "fpdf2>=2.8"]  # dashboard + reports
 ai = ["anthropic>=0.40"]
+mcp = ["mcp>=2.4"]  # AdPilot as an MCP server for other AI agents
 live = ["boto3>=1.35"]  # Marketing Stream from your SQS queue (real API)
 
 [dependency-groups]

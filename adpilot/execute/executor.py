@@ -29,7 +29,14 @@ REVERT_HOLD = timedelta(days=7)
 
 API_ENTITY = {"keyword": ("keywords", "keywordId"), "target": ("targets", "targetId"),
               "campaign": ("campaigns", "campaignId"), "productAd": ("productAds", "adId"),
-              "negativeKeyword": ("negativeKeywords", "keywordId")}
+              "negativeKeyword": ("negativeKeywords", "keywordId"),
+              "negativeTarget": ("negativeTargets", "targetId")}
+CREATES = {  # action: (API entity, id field of the new entity)
+    "create_keyword": ("keywords", "keywordId"),
+    "create_negative": ("negativeKeywords", "keywordId"),
+    "create_target": ("targets", "targetId"),
+    "create_negative_target": ("negativeTargets", "targetId"),
+}
 
 
 @dataclass
@@ -140,7 +147,7 @@ class Executor:
                 return "placement adjustment must be 0% to 900%"
             if abs(new - cur) > PLACEMENT_MAX_STEP:
                 return f"placement changes are limited to {PLACEMENT_MAX_STEP} points a step"
-        elif a == "create_keyword":
+        elif a in ("create_keyword", "create_target"):
             bid = _num((d["proposed_value"] or {}).get("bid"))
             if bid is None or not lim.min_bid <= bid <= lim.max_bid:
                 return "the new keyword's bid is outside the allowed range"
@@ -160,7 +167,7 @@ class Executor:
         if why:
             aid = self._audit(d, now, "blocked", actor, block_reason=why)
             self._set_status(d["id"], "blocked", now, why)
-            return Outcome(d["id"], "blocked", why, aid)
+            return Outcome(d["id"], "blocked", why, aid, d["profile_id"])
         if not self.writes and actor == "agent":
             why = ("Shadow mode: AdPilot would make this change, but sending changes to "
                    "Amazon is switched off.")
@@ -173,17 +180,17 @@ class Executor:
         except Exception as e:  # noqa: BLE001  (API errors are logged, never raised)
             aid = self._audit(d, now, "failed", actor, block_reason=str(e)[:500])
             self._set_status(d["id"], "failed", now, str(e)[:500])
-            return Outcome(d["id"], "failed", str(e), aid)
+            return Outcome(d["id"], "failed", str(e), aid, d["profile_id"])
         if res is not None and res.errors:
             msg = str(res.errors[0].get("errors", res.errors[0]))[:500]
             aid = self._audit(d, now, "failed", actor, block_reason=msg,
                               request_id=res.request_id)
             self._set_status(d["id"], "failed", now, msg)
-            return Outcome(d["id"], "failed", msg, aid)
+            return Outcome(d["id"], "failed", msg, aid, d["profile_id"])
         aid = self._audit(d, now, "executed", actor, after=after,
                           request_id=res.request_id if res is not None else None)
         self._set_status(d["id"], "executed", now)
-        return Outcome(d["id"], "executed", None, aid)
+        return Outcome(d["id"], "executed", None, aid, d["profile_id"])
 
     def _apply(self, d: dict):
         """Send one decision to Amazon. Returns (WriteResult or None, value after)."""
@@ -204,14 +211,14 @@ class Executor:
         if a == "set_state":
             ent, idf = API_ENTITY[et]
             return self.api.update_entities(pid, ent, [{idf: eid, "state": new}]), new
-        if a == "create_keyword":
-            r = self.api.create_entities(pid, "keywords", [{**new, "state": "ENABLED"}])
-            created = r.success[0]["keywordId"] if r.success else None
-            return r, {**new, "keywordId": created}
-        if a == "create_negative":
-            r = self.api.create_entities(pid, "negativeKeywords", [{**new, "state": "ENABLED"}])
-            created = r.success[0]["keywordId"] if r.success else None
-            return r, {**new, "keywordId": created}
+        if a in CREATES:
+            ent, idf = CREATES[a]
+            body = {**new, "state": "ENABLED"}
+            if a == "create_target":
+                body.setdefault("expressionType", "MANUAL")
+            r = self.api.create_entities(pid, ent, [body])
+            created = r.success[0][idf] if r.success else None
+            return r, {**new, idf: created}
         if a == "set_daypart_schedule":
             from sqlalchemy.dialects.postgresql import insert
             stmt = insert(S.daypart_schedules).values(
@@ -244,10 +251,10 @@ class Executor:
             rev = {"profile_id": pid, "action": act, "entity_type": et, "entity_id": eid,
                    "proposed_value": before, "created_at": now, "evidence": {}}
             res, _ = self._apply(rev)
-        elif act in ("create_keyword", "create_negative"):
-            kid = (after or {}).get("keywordId")
-            ent = "keywords" if act == "create_keyword" else "negativeKeywords"
-            res = self.api.update_entities(pid, ent, [{"keywordId": kid, "state": "ARCHIVED"}])
+        elif act in CREATES:
+            ent, idf = CREATES[act]
+            res = self.api.update_entities(pid, ent, [{idf: (after or {}).get(idf),
+                                                       "state": "ARCHIVED"}])
         elif act == "set_daypart_schedule":
             with self.db.begin() as cx:
                 cx.execute(S.daypart_schedules.delete().where(

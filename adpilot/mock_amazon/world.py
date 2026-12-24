@@ -155,6 +155,21 @@ class NegativeKeyword:
 
 
 @dataclass
+class NegativeTarget:
+    """A negative product target: stops the ad group's ads showing on that product page."""
+    targetId: str
+    campaignId: str
+    adGroupId: str
+    expression: list[dict]  # [{"type": "ASIN_SAME_AS", "value": "B0..."}]
+    state: str = "ENABLED"
+
+    def to_api(self) -> dict:
+        return {"targetId": self.targetId, "campaignId": self.campaignId,
+                "adGroupId": self.adGroupId, "expression": self.expression,
+                "resolvedExpression": self.expression, "state": self.state}
+
+
+@dataclass
 class Query:
     """A shopper query (or a product page, for product targeting). Hidden from the API."""
 
@@ -257,6 +272,7 @@ class World:
         self.keywords: dict[str, Keyword] = {}
         self.targets: dict[str, Target] = {}
         self.negatives: dict[str, NegativeKeyword] = {}
+        self.negative_targets: dict[str, NegativeTarget] = {}
         self.queries: list[Query] = []
         self._ids = itertools.count(410_000_000_000)
         self.version = 0  # bumped on every entity change (invalidates match cache)
@@ -294,7 +310,7 @@ class World:
             self._product_ad(ag, p)
         for q in self.queries:
             if q.profile_id == profile_id and q.kind == "branded":
-                self._keyword(ag, q.text, "EXACT", round(q.comp_bid * 0.6, 2))
+                self._keyword(ag, q.text, "EXACT", round(q.comp_bid * 1.6, 2))  # wins the top slot
         # one product-targeting campaign per brand: own hero ASIN pages defended
         c = self._campaign(profile_id, f"{name} | SP | Product targeting", "MANUAL", 800, start)
         ag = self._ad_group(c, "Competitor and own ASINs", 8.0)
@@ -302,8 +318,10 @@ class World:
         self._product_ad(ag, hero)
         for q in self.queries:
             if q.profile_id == profile_id and q.kind == "pt":
-                self._target(ag, "MANUAL", [{"type": "ASIN_SAME_AS", "value": q.text[5:]}],
-                             round(q.comp_bid * rng.uniform(0.9, 1.2), 2))
+                bid = round(q.comp_bid * rng.uniform(0.9, 1.2), 2)
+                if q.text.endswith("0"):  # the second page is left for auto to find
+                    self._target(ag, "MANUAL", [{"type": "ASIN_SAME_AS",
+                                                 "value": q.text[5:]}], bid)
 
     def _add_queries(self, rng, profile_id, sku, head, longtail, junk, brand_word, cpc):
         def add(text, kind, searches, cbid, ctr, cvr, lift):
@@ -325,7 +343,7 @@ class World:
         add(f"{brand_word} {head}", "branded", rng.uniform(150, 500), cpc * 0.4,
             rng.uniform(0.02, 0.04), rng.uniform(0.08, 0.12), 1.1)
         for j in range(2):  # product pages of (invented) competitor ASINs
-            add(f"asin:B0CMP{profile_id % 10}{len(self.queries):04d}{j}", "pt",
+            add(f"asin:B0C{profile_id % 10}{len(self.queries):05d}{j}", "pt",
                 rng.uniform(1500, 4000), cpc * 0.8, rng.uniform(0.002, 0.004),
                 rng.uniform(0.015, 0.025), 1.0)
 
@@ -424,6 +442,14 @@ class World:
             if k.campaignId == camp("MIR-TR1 | SP | Broad").campaignId or (
                     k.keywordText == "trimmer" and k.matchType == "EXACT"):
                 k.bid = round(tr.comp_bid * 1.8, 2)
+        # Competitor product pages that only auto campaigns reach: Voltra's convert very
+        # well (worth their own product target); Kelvora's waste spend (worth a negative).
+        for x in self.queries:
+            if x.kind == "pt" and x.text.endswith("1"):
+                if x.profile_id == self.brands["voltra"].profile_id:
+                    x.cvr, x.daily_searches = 0.06, x.daily_searches * 1.5
+                elif x.profile_id == self.brands["kelvora"].profile_id:
+                    x.cvr, x.ctr = 0.0008, 0.008
 
     # ---------------------------------------------------------------- lookups
     def brand_by_profile(self, profile_id: int) -> Brand:

@@ -88,6 +88,8 @@ def _cool_down(ds: list[DS.Decision], db, profile_id: int, now: datetime,
         wait = COOL_DOWN.get(d.action)
         if d.status != "proposed" or not hit or not wait or d.module == MONITOR:
             continue
+        if (d.evidence or {}).get("kind") == "flight":
+            continue  # a flight follows the calendar, not the data
         module, at = hit
         if now - at < wait:
             d.status = "skipped"

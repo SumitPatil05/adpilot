@@ -47,6 +47,10 @@ def _what(r: dict) -> str:
         return f"New keyword {lab}"
     if act == "create_negative":
         return f"Blocked search term {lab}"
+    if act == "create_target":
+        return f"New product target {lab}"
+    if act == "create_negative_target":
+        return f"Blocked product page {lab}"
     if act == "set_daypart_schedule":
         return f"Hour-of-day bid schedule for {lab}"
     return f"{act} on {lab}"

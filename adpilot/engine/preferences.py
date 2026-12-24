@@ -26,7 +26,7 @@ from adpilot.store import schema as S
 CHANGES = {  # change kind -> how people read it
     "bid_down": "cut bids", "bid_up": "raise bids", "budget_down": "cut budgets",
     "budget_up": "raise budgets", "pause": "pause ads or keywords",
-    "negative": "add negative keywords", "new_keyword": "add new keywords",
+    "negative": "add negatives", "new_keyword": "add new keywords or targets",
     "placement": "change placement adjustments", "any": "change anything",
 }
 SCOPES = {"brand": "the whole brand", "campaign": "campaign", "sku": "product",
@@ -88,6 +88,7 @@ def change_kind(action: str, current, proposed) -> str:
     if action == "set_state":
         return "pause" if str(proposed).upper() == "PAUSED" else "any"
     return {"create_negative": "negative", "create_keyword": "new_keyword",
+            "create_negative_target": "negative", "create_target": "new_keyword",
             "set_placement_top": "placement"}.get(action, "any")
 
 

@@ -6,6 +6,10 @@
   to the keyword that can be bid precisely.
 * Negate: a search term that keeps spending without orders (or far above target)
   becomes a negative exact keyword in the ad group where it spends.
+* Product pages: Amazon reports a product page where an ad showed as its ASIN in the
+  search-term report. A competitor page that converts at or under target becomes a
+  product target (ASIN_SAME_AS) in the brand's product-targeting ad group; a page that
+  spends without selling becomes a negative product target where it spends.
 * Rules: brand-defined if-this-then-that rules run next to the AI, so teams keep
   control of the cases they care about.
 """
@@ -13,6 +17,7 @@ from __future__ import annotations
 
 import math
 import operator
+import re
 
 import pandas as pd
 from sqlalchemy import select
@@ -29,6 +34,109 @@ NEGATE_SPEND_MULT = 2.0  # orders' worth of spend at the target with nothing sol
 NEGATE_ACOS_MULT = 2.5  # or ACoS this many times the target, on enough clicks
 NEGATE_ACOS_MIN_CLICKS = 30
 WINDOW = 30
+ASIN_RE = re.compile(r"^b0[a-z0-9]{8}$")
+
+
+def is_asin(term: str) -> bool:
+    return bool(ASIN_RE.match(str(term)))
+
+
+def _asin_targets(ctx: Context):
+    """(product-targeting ad groups {(campaign, ad group): n}, targeted {ag: {ASIN}},
+    negated product pages {(ad group, ASIN)})."""
+    tg = D.entities_of(ctx.db, ctx.p.profile_id, "target")
+    groups: dict[tuple[str, str], int] = {}
+    targeted: dict[str, set[str]] = {}
+    for r in tg.itertuples():
+        ex = ((r.data or {}).get("expression") or [{}])[0]
+        if ex.get("type") == "ASIN_SAME_AS" and r.state != "ARCHIVED":
+            targeted.setdefault(r.ad_group_id, set()).add(str(ex.get("value", "")).upper())
+            if r.state == "ENABLED":
+                groups[(r.campaign_id, r.ad_group_id)] = groups.get(
+                    (r.campaign_id, r.ad_group_id), 0) + 1
+    nt = D.entities_of(ctx.db, ctx.p.profile_id, "negativeTarget")
+    negated = {(r.ad_group_id, str(((r.data or {}).get("expression") or [{}])[0].get(
+        "value", "")).upper()) for r in nt.itertuples() if r.state == "ENABLED"}
+    return groups, targeted, negated
+
+
+def _negative_asin(ctx, asin, src, goal_text, ev, why, harvest=False) -> Decision:
+    return Decision(
+        profile_id=ctx.p.profile_id, module="harvest" if harvest else "negatives",
+        entity_type="search_term", entity_id=f"{src.ad_group_id}:{asin}",
+        campaign_id=src.campaign_id, ad_group_id=src.ad_group_id,
+        action="create_negative_target",
+        label=f"{asin.upper()} in {ctx.campaign_name(src.campaign_id)}",
+        proposed_value={"campaignId": src.campaign_id, "adGroupId": src.ad_group_id,
+                        "expression": [{"type": "ASIN_SAME_AS", "value": asin.upper()}]},
+        trigger=why, evidence=ev | {"asin": asin.upper()}, goal=goal_text,
+        confidence=0.8 if not harvest else 0.9,
+        expected_effect=("stops ads here showing on this product page, so its traffic goes "
+                         "to the new product target" if harvest else
+                         "stops paying for clicks on this product page that do not sell"))
+
+
+def harvest_asins(ctx: Context, st: pd.DataFrame, tgt_match: dict) -> tuple[list, set]:
+    """Converting competitor product pages found by auto campaigns become product targets."""
+    out: list[Decision] = []
+    groups, targeted, negated = _asin_targets(ctx)
+    all_targeted = set().union(*targeted.values()) if targeted else set()
+    pages = st[st.search_term.map(is_asin)]
+    if not len(pages):
+        return out, set()
+    lim, harvested = ctx.lim, set()
+    dest = next((k for k, _ in sorted(groups.items(), key=lambda x: -x[1])
+                 if ctx.live(k[0])), None)
+    by = pages.groupby("search_term")[["clicks", "spend", "orders", "sales"]].sum()
+    for term, r in by.iterrows():
+        asin = term.upper()
+        if asin in all_targeted or r.orders < HARVEST_MIN_ORDERS or r.clicks < HARVEST_MIN_CLICKS:
+            continue
+        sources = pages[(pages.search_term == term) & pages.target_id.map(
+            lambda t: tgt_match.get(t) == "AUTO")]
+        if not len(sources):
+            continue
+        src = sources.sort_values("orders", ascending=False).iloc[0]
+        t, goal_text = ctx.target_acos(src.campaign_id)
+        acos = r.spend / r.sales if r.sales else None
+        if t is None or acos is None or acos > t:
+            continue
+        ev = {"window_days": WINDOW, "clicks": int(r.clicks), "orders": round(r.orders, 1),
+              "spend": round(r.spend, 2), "sales": round(r.sales, 2), "acos": round(acos, 4),
+              "target_acos": round(t, 4), "asin": asin,
+              "source_campaign": ctx.campaign_name(src.campaign_id),
+              "source_campaign_id": src.campaign_id}
+        if dest is None:
+            out.append(Decision(
+                profile_id=ctx.p.profile_id, module="harvest", entity_type="search_term",
+                entity_id=f"asin:{asin}", action="create_target", label=asin,
+                trigger="converting product page", evidence=ev, status="skipped",
+                goal=goal_text, skip_reason="No product-targeting campaign to add it to."))
+            continue
+        if not all(ctx.p.can_change(c)[0] for c in (dest[0], src.campaign_id)):
+            continue
+        cpc = r.spend / r.clicks if r.clicks else lim.min_bid
+        bid = round(min(max(cpc * 1.1, lim.min_bid), lim.max_bid), 2)
+        harvested.add(term)
+        out.append(Decision(
+            profile_id=ctx.p.profile_id, module="harvest", entity_type="search_term",
+            entity_id=f"asin:{asin}", campaign_id=dest[0], ad_group_id=dest[1],
+            action="create_target", label=asin,
+            proposed_value={"campaignId": dest[0], "adGroupId": dest[1],
+                            "expression": [{"type": "ASIN_SAME_AS", "value": asin}],
+                            "bid": bid},
+            trigger=(f"converted {r.orders:.0f} times in {WINDOW} days at ACoS {acos:.0%} "
+                     f"(target {t:.0%}) when {ctx.campaign_name(src.campaign_id)} showed "
+                     f"on this product page"),
+            evidence=ev, goal=goal_text, confidence=round(min(1.0, r.orders / 6), 2),
+            expected_effect=(f"a product target in {ctx.campaign_name(dest[0])} at "
+                             f"{_inr(bid)} (its average CPC plus 10%), so this page can be "
+                             "bid on directly")))
+        if (src.ad_group_id, asin) not in negated:
+            out.append(_negative_asin(ctx, term, src, goal_text, ev,
+                                      f"so its traffic moves to the new product target in "
+                                      f"{ctx.campaign_name(dest[0])}", harvest=True))
+    return out, harvested
 
 
 def _ad_group_skus(ctx: Context) -> dict[str, set[str]]:
@@ -74,8 +182,12 @@ def harvest_and_negate(ctx: Context) -> list[Decision]:
     # account-level average order value per SKU (for spend thresholds)
     aov_all = st["sales"].sum() / st["orders"].sum() if st["orders"].sum() else None
 
+    # ---- product pages (ASINs) first, then search terms
+    asin_out, harvested_asins = harvest_asins(ctx, st, tgt_match)
+    out += asin_out
+    _, asin_targeted, asin_negated = _asin_targets(ctx)
     # ---- harvest: aggregate by term across sources
-    by_term = st.groupby("search_term")[["clicks", "spend", "orders", "sales"]].sum()
+    by_term = st[~st.search_term.map(is_asin)].groupby("search_term")[["clicks", "spend", "orders", "sales"]].sum()
     harvested: set[str] = set()
     for term, r in by_term.iterrows():
         if term in existing_exact or r.orders < HARVEST_MIN_ORDERS or (
@@ -135,6 +247,11 @@ def harvest_and_negate(ctx: Context) -> list[Decision]:
         if r.search_term in harvested or (r.ad_group_id, r.search_term) in negated or (
                 r.campaign_id, r.search_term) in negated:
             continue
+        page = is_asin(r.search_term)
+        if page and (r.search_term in harvested_asins
+                     or (r.ad_group_id, r.search_term.upper()) in asin_negated
+                     or r.search_term.upper() in asin_targeted.get(r.ad_group_id, set())):
+            continue  # already handled, or this ad group's own product target
         if not ctx.live(r.campaign_id) or not ctx.p.can_change(r.campaign_id)[0]:
             continue
         own = kws[(kws.ad_group_id == r.ad_group_id) & (kws.name.str.lower() == r.search_term)]
@@ -156,7 +273,11 @@ def harvest_and_negate(ctx: Context) -> list[Decision]:
             why = f"runs at ACoS {acos:.0%} over {WINDOW} days, far above the {t:.0%} target"
         else:
             continue
-        out.append(_negative(ctx, r.search_term, r, goal_text, ev, why))
+        if page:
+            why = why.replace("this term", "this page")
+            out.append(_negative_asin(ctx, r.search_term, r, goal_text, ev, why))
+        else:
+            out.append(_negative(ctx, r.search_term, r, goal_text, ev, why))
     return out
 
 
