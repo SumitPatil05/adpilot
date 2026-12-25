@@ -62,6 +62,16 @@ REPORT_TYPES = {
                            ["campaignId", "campaignName", "adGroupId", "adGroupName",
                             "advertisedAsin", "advertisedSku", "purchasedAsin"]),
 }
+SBSD_REPORTS = {
+    # adProduct: {reportTypeId: allowed groupBy}
+    "SPONSORED_BRANDS": {"sbTargeting": {"targeting"}, "sbCampaigns": {"campaign"}},
+    "SPONSORED_DISPLAY": {"sdTargeting": {"targeting"}, "sdCampaigns": {"campaign"}},
+}
+SBSD_COLUMNS = {"date", "startDate", "endDate", "campaignId", "campaignName",
+                "campaignStatus", "campaignBudgetAmount", "keywordId", "keywordText",
+                "matchType", "targetingId", "targetingExpression", "targetingText",
+                "impressions", "clicks", "cost", "purchases", "sales", "unitsSold",
+                "newToBrandPurchases", "newToBrandSales", "impressionsViews"}
 METRIC_COLUMNS = {
     "impressions": "impressions", "clicks": "clicks", "cost": "cost",
     "purchases7d": "orders", "purchases1d": "orders", "purchases14d": "orders",
@@ -414,6 +424,144 @@ def create_app(**kwargs) -> FastAPI:
         return ent
 
     # ------------------------------------------------- bid recommendations
+    # ------------------------------------------- Sponsored Brands and Display
+    def _sbsd_owned(e, pid: int) -> bool:
+        return st.market.sbsd.profile_of(e.campaignId) == pid
+
+    def _num_bid(v) -> float:
+        try:
+            b = float(v)
+        except (TypeError, ValueError):
+            raise ValueError("bid must be a number") from None
+        if not 1.0 <= b <= 5000:
+            raise ValueError("bid out of range")
+        return round(b, 2)
+
+    @app.post("/sb/v4/campaigns/list")
+    def sb_campaigns_list(request: Request, body: dict = Body(default={})):
+        pid = ads_auth(request)
+        mt = "application/vnd.sbcampaignresource.v4+json"
+        if mt not in request.headers.get("accept", ""):
+            raise HTTPException(415, f"Accept must be {mt}")
+        with st.lock:
+            items = [c for c in st.market.sbsd.sb_campaigns.values() if c.profile_id == pid]
+        inc = (body.get("stateFilter") or {}).get("include")
+        if inc:
+            items = [c for c in items if c.state in inc]
+        start = int(body.get("nextToken") or 0)
+        size = min(int(body.get("maxResults") or 100), 100)
+        out = {"campaigns": [c.to_api() for c in items[start:start + size]]}
+        if start + size < len(items):
+            out["nextToken"] = str(start + size)
+        return JSONResponse(out, media_type=mt)
+
+    @app.put("/sb/v4/campaigns")
+    def sb_campaigns_update(request: Request, body: dict = Body(...)):
+        pid = ads_auth(request)
+        mt = "application/vnd.sbcampaignresource.v4+json"
+        if mt not in request.headers.get("content-type", ""):
+            raise HTTPException(415, f"Content-Type must be {mt}")
+        ok, err = [], []
+        with st.lock:
+            for i, it in enumerate(body.get("campaigns") or []):
+                c = st.market.sbsd.sb_campaigns.get(str(it.get("campaignId")))
+                if c is None or c.profile_id != pid:
+                    err.append({"index": i, "errors": [{"errorType": "entityNotFound"}]})
+                    continue
+                try:
+                    if "budget" in it:
+                        b = float(it["budget"])
+                        if not 100 <= b <= 1_000_000:
+                            raise ValueError("budget out of range")
+                        c.budget = round(b, 2)
+                    if "state" in it:
+                        if it["state"] not in ("ENABLED", "PAUSED"):
+                            raise ValueError("state must be ENABLED or PAUSED")
+                        c.state = it["state"]
+                except (TypeError, ValueError) as e:
+                    err.append({"index": i, "errors": [{"errorType": "malformedRequest",
+                                                        "message": str(e)}]})
+                    continue
+                ok.append({"index": i, "campaignId": c.campaignId, "campaign": c.to_api()})
+        return JSONResponse({"campaigns": {"success": ok, "error": err}},
+                            status_code=207, media_type=mt)
+
+    def _v3_list(items, request):
+        q = request.query_params
+        for name, attr in (("campaignIdFilter", "campaignId"), ("adGroupIdFilter", "adGroupId"),
+                           ("keywordIdFilter", "keywordId"), ("targetIdFilter", "targetId")):
+            if q.get(name):
+                want = set(q[name].split(","))
+                items = [e for e in items if str(getattr(e, attr, "")) in want]
+        if q.get("stateFilter"):
+            want = set(q["stateFilter"].split(","))
+            items = [e for e in items if e.state in want]
+        start, count = int(q.get("startIndex", 0)), min(int(q.get("count", 5000)), 5000)
+        return [e.to_api() for e in items[start:start + count]]
+
+    def _v3_update(store: dict, id_field: str, body: list, pid: int, fields: tuple):
+        out = []
+        with st.lock:
+            for it in body:
+                eid = str(it.get(id_field))
+                e = store.get(eid)
+                if e is None or not _sbsd_owned(e, pid):
+                    out.append({"code": "NOT_FOUND", id_field: it.get(id_field),
+                                "description": "Not found"})
+                    continue
+                try:
+                    if "bid" in it and "bid" in fields:
+                        e.bid = _num_bid(it["bid"])
+                    if "budget" in it and "budget" in fields:
+                        e.budget = round(float(it["budget"]), 2)
+                    if "state" in it:
+                        if it["state"] not in ("enabled", "paused"):
+                            raise ValueError("state must be enabled or paused")
+                        e.state = it["state"]
+                except ValueError as ex:
+                    out.append({"code": "INVALID_ARGUMENT", id_field: int(eid),
+                                "description": str(ex)})
+                    continue
+                out.append({"code": "SUCCESS", id_field: int(eid)})
+        return JSONResponse(out, status_code=207)
+
+    @app.get("/sb/keywords")
+    def sb_keywords_list(request: Request):
+        pid = ads_auth(request)
+        x = st.market.sbsd
+        with st.lock:
+            items = [k for k in x.sb_keywords.values() if _sbsd_owned(k, pid)]
+        return _v3_list(items, request)
+
+    @app.put("/sb/keywords")
+    def sb_keywords_update(request: Request, body: list = Body(...)):
+        return _v3_update(st.market.sbsd.sb_keywords, "keywordId", body, ads_auth(request),
+                          ("bid",))
+
+    @app.get("/sd/campaigns")
+    def sd_campaigns_list(request: Request):
+        pid = ads_auth(request)
+        with st.lock:
+            items = [c for c in st.market.sbsd.sd_campaigns.values() if c.profile_id == pid]
+        return _v3_list(items, request)
+
+    @app.put("/sd/campaigns")
+    def sd_campaigns_update(request: Request, body: list = Body(...)):
+        return _v3_update(st.market.sbsd.sd_campaigns, "campaignId", body, ads_auth(request),
+                          ("budget",))
+
+    @app.get("/sd/targets")
+    def sd_targets_list(request: Request):
+        pid = ads_auth(request)
+        with st.lock:
+            items = [t for t in st.market.sbsd.sd_targets.values() if _sbsd_owned(t, pid)]
+        return _v3_list(items, request)
+
+    @app.put("/sd/targets")
+    def sd_targets_update(request: Request, body: list = Body(...)):
+        return _v3_update(st.market.sbsd.sd_targets, "targetId", body, ads_auth(request),
+                          ("bid",))
+
     @app.post("/sp/targets/bid/recommendations")
     def bid_recommendations(request: Request, body: dict = Body(...)):
         """Theme-based bid recommendations (SP v3) for an existing ad group's targets."""
@@ -464,13 +612,19 @@ def create_app(**kwargs) -> FastAPI:
             raise HTTPException(415, "Content-Type must be "
                                      "application/vnd.createasyncreportrequest.v3+json")
         cfg = body.get("configuration") or {}
-        rtype = cfg.get("reportTypeId")
-        if cfg.get("adProduct") != "SPONSORED_PRODUCTS" or rtype not in REPORT_TYPES:
+        rtype, product = cfg.get("reportTypeId"), cfg.get("adProduct")
+        sbsd = product in SBSD_REPORTS
+        if sbsd:
+            if rtype not in SBSD_REPORTS[product]:
+                raise HTTPException(400, f"Unsupported adProduct/reportTypeId {rtype}")
+            groups = SBSD_REPORTS[product][rtype]
+        elif product != "SPONSORED_PRODUCTS" or rtype not in REPORT_TYPES:
             raise HTTPException(400, f"Unsupported adProduct/reportTypeId {rtype}")
+        else:
+            groups = REPORT_TYPES[rtype][0]
         group_by = cfg.get("groupBy") or []
-        if not group_by or not set(group_by) <= REPORT_TYPES[rtype][0]:
-            raise HTTPException(400, f"groupBy for {rtype} must be from "
-                                     f"{sorted(REPORT_TYPES[rtype][0])}")
+        if not group_by or not set(group_by) <= groups:
+            raise HTTPException(400, f"groupBy for {rtype} must be from {sorted(groups)}")
         try:
             start = date.fromisoformat(body["startDate"])
             end = date.fromisoformat(body["endDate"])
@@ -489,8 +643,8 @@ def create_app(**kwargs) -> FastAPI:
         if time_unit not in ("SUMMARY", "DAILY"):
             raise HTTPException(400, "timeUnit must be SUMMARY or DAILY")
         cols = cfg.get("columns") or []
-        allowed = set(REPORT_TYPES[rtype][1]) | set(METRIC_COLUMNS) | DERIVED | {
-            "date", "startDate", "endDate"}
+        allowed = SBSD_COLUMNS if sbsd else set(REPORT_TYPES[rtype][1]) | set(
+            METRIC_COLUMNS) | DERIVED | {"date", "startDate", "endDate"}
         bad = [c for c in cols if c not in allowed]
         if bad or not cols:
             raise HTTPException(400, f"Invalid columns: {bad or 'none given'}")
@@ -545,7 +699,54 @@ def create_app(**kwargs) -> FastAPI:
                         headers={"Content-Encoding": "identity",
                                  "Content-Type": "application/x-gzip"})
 
+    def _build_sbsd_report(r: dict) -> list[dict]:
+        body, cfg = r["request"], r["request"]["configuration"]
+        x = st.market.sbsd
+        product = "SB" if cfg["adProduct"] == "SPONSORED_BRANDS" else "SD"
+        f = x.frame()
+        if not len(f):
+            return []
+        start, end = pd.Timestamp(body["startDate"]), pd.Timestamp(body["endDate"])
+        f = f[(f.profile_id == r["profile_id"]) & (f.ad_product == product)
+              & (f.date >= start) & (f.date <= end)]
+        keys = ["campaign_id"] + (["target_id"] if cfg["reportTypeId"].endswith("Targeting")
+                                  else [])
+        if cfg.get("timeUnit") == "DAILY":
+            keys = ["date", *keys]
+        g = f.groupby(keys, as_index=False)[["impressions", "clicks", "cost", "orders",
+                                             "units", "sales", "ntb_orders",
+                                             "ntb_sales"]].sum()
+        out = []
+        for row in g.to_dict("records"):
+            cid = row["campaign_id"]
+            camp = x.sb_campaigns.get(cid) or x.sd_campaigns.get(cid)
+            tid = row.get("target_id")
+            kw, tg = x.sb_keywords.get(tid), x.sd_targets.get(tid)
+            rec = {"date": row["date"].strftime("%Y-%m-%d") if "date" in row else None,
+                   "startDate": body["startDate"], "endDate": body["endDate"],
+                   "campaignId": int(cid), "campaignName": camp.name,
+                   "campaignStatus": camp.state.upper(), "campaignBudgetAmount": camp.budget,
+                   "keywordId": int(tid) if kw else None,
+                   "keywordText": kw.keywordText if kw else None,
+                   "matchType": kw.matchType.upper() if kw else None,
+                   "targetingId": int(tid) if tid else None,
+                   "targetingExpression": json.dumps(tg.expression()) if tg else (
+                       kw.keywordText if kw else None),
+                   "targetingText": (f'asin="{tg.value}"' if tg and tg.kind == "asin" else
+                                     "views=(exact-product lookback=30)" if tg else
+                                     kw.keywordText if kw else None),
+                   "impressions": int(row["impressions"]), "clicks": int(row["clicks"]),
+                   "cost": round(float(row["cost"]), 2), "purchases": int(row["orders"]),
+                   "sales": round(float(row["sales"]), 2), "unitsSold": int(row["units"]),
+                   "newToBrandPurchases": int(row["ntb_orders"]),
+                   "newToBrandSales": round(float(row["ntb_sales"]), 2),
+                   "impressionsViews": int(row["impressions"] * 0.7)}
+            out.append({c: rec.get(c) for c in cfg["columns"]})
+        return out
+
     def _build_report(r: dict) -> list[dict]:
+        if r["request"]["configuration"]["adProduct"] in SBSD_REPORTS:
+            return _build_sbsd_report(r)
         w, body = st.world, r["request"]
         cfg = body["configuration"]
         rtype, cols = cfg["reportTypeId"], cfg["columns"]

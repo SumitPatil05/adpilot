@@ -311,6 +311,20 @@ class Pipeline:
                 cx.execute(S.entity_snapshots.insert(), snaps)
         return len(rows), 0
 
+    def sync_sbsd(self, profile_id: int):
+        """Sponsored Brands and Display entities (their own feed, so a brand without them
+        does not hold up Sponsored Products)."""
+        from adpilot.pipeline.sbsd import entity_rows
+        rows = entity_rows(self.api, profile_id, self.clock_now)
+        self._upsert(S.entities, rows, ["entity_type", "entity_id"])
+        return len(rows), 0
+
+    def pull_sbsd(self, profile_id: int, start: date, end: date):
+        from adpilot.pipeline.sbsd import report_rows
+        rows = report_rows(self.api, profile_id, start, end, self.clock_now)
+        self._upsert(S.fact_sbsd_daily, rows, ["profile_id", "date", "target_id"])
+        return len(rows), 0
+
     # ------------------------------------------------------------ stream
     def consume_stream(self) -> tuple[int, int]:
         if self.consumer is None:
@@ -675,6 +689,7 @@ class Pipeline:
                           lambda pid=pid: self.ensure_stream_subscriptions(pid, destination))
             if backfill_days:
                 self.backfill(pid, backfill_days)
+            self._sbsd(pid, min(backfill_days, 90) or 3)
             self._run(pid, "bid_recommendations", None,
                       lambda pid=pid: self.pull_bid_recommendations(pid))
         self.health_check()
@@ -695,12 +710,22 @@ class Pipeline:
                           lambda a=a, start=start: self.pull_sales(a, start, today))
                 self._run(pid, "bid_recommendations", None,
                           lambda pid=pid: self.pull_bid_recommendations(pid))
+                self._sbsd(pid, self.lookback_days)
+            else:
+                self._run(pid, "entities:sbsd", None, lambda pid=pid: self.sync_sbsd(pid))
             self._run(pid, "inventory", None, lambda a=a: self.pull_inventory(a))
             self._run(pid, "listings", None, lambda a=a: self.pull_listings(a))
             self._run(pid, "search_queries", None, lambda a=a: self.pull_search_queries(a))
         alerts = self.health_check()
         self._now = None
         return {"at": today.isoformat(), "alerts_open": alerts}
+
+    def _sbsd(self, pid: int, days: int) -> None:
+        today = self.clock_now.date()
+        start = today - timedelta(days=days)
+        if self._run(pid, "entities:sbsd", None, lambda: self.sync_sbsd(pid)) == "ok":
+            self._run(pid, "report:sbsd", f"{start}..{today}",
+                      lambda: self.pull_sbsd(pid, start, today - timedelta(days=1)))
 
     def _report_due(self, profile_id: int) -> bool:
         with self.db.connect() as cx:

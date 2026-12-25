@@ -83,6 +83,10 @@ class Market:
         self.subscriptions: dict[str, dict] = {}  # subscriptionId -> {profile_id, dataSetId}
         self.stream_paused = False  # fault injection: the feed silently stops
         self.history = self._generate_history(history_days)
+        from adpilot.mock_amazon.sbsd import HISTORY_DAYS as SBSD_DAYS
+        from adpilot.mock_amazon.sbsd import SBSD
+        self.sbsd = SBSD(world, np.random.default_rng(seed + 5))
+        self.sbsd.history(SIM_START.date(), min(history_days, SBSD_DAYS), self._season)
         self.history_sales = self._history_sales
         self._facts_cache: pd.DataFrame | None = None
         self._sales_cache: pd.DataFrame | None = None
@@ -421,7 +425,10 @@ class Market:
         for c_id, spend in facts.groupby("campaign_id")["cost"].sum().items():
             self._spent_today[c_id] = self._spent_today.get(c_id, 0) + spend
         self._hour_facts.append(facts)
-        self._record_sales(t, facts, seas_t * sc_t.mean(), seas_c)
+        sbsd_units = self.sbsd.step(
+            t, HOUR_WEIGHTS[t.hour], seas_t * sc_t.mean(), seas_c * HOUR_CVR[t.hour],
+            lambda sku: w.product(sku).stock > 0 and not self.listing_issue(sku, t))
+        self._record_sales(t, facts, seas_t * sc_t.mean(), seas_c, sbsd_units)
         self._emit_stream(t, facts)
         self.now = t + timedelta(hours=1)
         self._release_stream()
@@ -435,7 +442,7 @@ class Market:
                 if not p.restock_paused and day_index > 0 and day_index % p.restock_every_days == 0:
                     p.stock += p.restock_qty
 
-    def _record_sales(self, t, facts, traffic, cvr_mult):
+    def _record_sales(self, t, facts, traffic, cvr_mult, extra_units=None):
         rows = []
         ad_units = facts.groupby("sku")["units"].sum()
         for b in self.world.brands.values():
@@ -447,7 +454,7 @@ class Market:
                     share = self.buy_box_share(p.sku, t)
                     org = int(self.rng.poisson(p.base_organic_units * traffic * cvr_mult
                                                * HOUR_WEIGHTS[t.hour] * share))
-                ads = int(ad_units.get(p.sku, 0))
+                ads = int(ad_units.get(p.sku, 0)) + int((extra_units or {}).get(p.sku, 0))
                 units = min(org + ads, max(p.stock, 0))
                 p.stock -= units
                 rows.append({"ts": t, "profile_id": b.profile_id, "sku": p.sku, "asin": p.asin,

@@ -396,8 +396,41 @@ def page_overview():
     with right:
         st.markdown("**ACoS per day**")
         acos_chart(daily)
+    ad_type_split(v, camp)
     if v.brand is None:
         brand_cards(v, camp, tot)
+
+
+def ad_type_split(v: View, camp: pd.DataFrame):
+    """Sponsored Products next to Sponsored Brands and Display, with a total."""
+    from adpilot.engine.sbsd import sbsd_summary
+    x = sbsd_summary(v.eng, v.pids, v.start, v.end)
+    if not len(x):
+        return
+    k = M.kpis(camp)
+    rows = [{"Ad type": "Sponsored Products", "Spend": k["spend"], "Ad sales": k["ad_sales"],
+             "Orders": k["orders"], "New-to-brand orders": None}]
+    names = {"SB": "Sponsored Brands", "SD": "Sponsored Display"}
+    for prod, g in x.groupby("ad_product"):
+        rows.append({"Ad type": names[prod], "Spend": float(g.spend.sum()),
+                     "Ad sales": float(g.ad_sales.sum()), "Orders": int(g.orders.sum()),
+                     "New-to-brand orders": int(g.ntb_orders.sum())})
+    df = pd.DataFrame(rows)
+    tot = {"Ad type": "All ad types", "Spend": df.Spend.sum(), "Ad sales": df["Ad sales"].sum(),
+           "Orders": df.Orders.sum(), "New-to-brand orders": df["New-to-brand orders"].sum()}
+    df = pd.concat([df, pd.DataFrame([tot])], ignore_index=True)
+    df["ACoS"] = df.Spend / df["Ad sales"] * 100
+    df["Share of spend"] = df.Spend / tot["Spend"] * 100
+    st.markdown("**By ad type**")
+    st.dataframe(df[["Ad type", "Spend", "Share of spend", "Ad sales", "ACoS", "Orders",
+                     "New-to-brand orders"]], hide_index=True, use_container_width=True,
+                 column_config={
+                     "Spend": st.column_config.NumberColumn(format="₹%.0f"),
+                     "Ad sales": st.column_config.NumberColumn(format="₹%.0f"),
+                     "ACoS": st.column_config.NumberColumn(format="%.1f%%"),
+                     "Share of spend": st.column_config.NumberColumn(format="%.0f%%"),
+                     "New-to-brand orders": st.column_config.NumberColumn(
+                         help="First purchase from the brand in 12 months (SB and SD only)")})
 
 
 def _lakh(v) -> str:
@@ -572,6 +605,86 @@ def page_targets():
     st.caption(f"{len(tp):,} keywords and targets, top 300 by spend. Suggested bids come "
                "from Amazon.")
     target_table(tp.sort_values("spend", ascending=False).head(300))
+
+
+def page_sbsd():
+    from adpilot.engine.sbsd import PRODUCT, window
+    v = V
+    st.title(f"Sponsored Brands and Display: {v.title}")
+    st.caption("Headline and video ads on searches (Sponsored Brands) and ads on product "
+               "pages and to past viewers (Sponsored Display). AdPilot steers their bids and "
+               "budgets to the same goal as Sponsored Products. New-to-brand orders are "
+               "shoppers buying from the brand for the first time in 12 months.")
+    names = dict(zip(v.accts["profile_id"], v.accts["name"]))
+    frames = []
+    for pid in v.pids:
+        w = window(v.eng, pid, v.end + timedelta(days=1), (v.end - v.start).days + 1)
+        if len(w):
+            frames.append(w.assign(profile_id=pid))
+    if not frames:
+        st.info("No Sponsored Brands or Display data for this range.")
+        return
+    w = pd.concat(frames, ignore_index=True)
+    for c in ("spend", "sales", "ntb_sales"):
+        w[c] = w[c].astype(float)
+    cols = st.columns(2)
+    for i, (prod, label) in enumerate((("SB", "Sponsored Brands"), ("SD", "Sponsored Display"))):
+        g = w[w.ad_product == prod]
+        with cols[i].container(border=True):
+            st.markdown(f"#### {label}")
+            sp, sa, o, n = g.spend.sum(), g.sales.sum(), g.orders.sum(), g.ntb_orders.sum()
+            a, b, c, d = st.columns(4)
+            a.metric("Spend", _lakh(sp))
+            b.metric("Ad sales", _lakh(sa))
+            c.metric("ACoS", f"{sp / sa:.1%}" if sa else "–")
+            d.metric("New to brand", f"{n / o:.0%}" if o else "–",
+                     help="Share of orders from shoppers new to the brand")
+    e = S.entities
+    with v.eng.connect() as cx:
+        ents = pd.read_sql(select(e.c.entity_type, e.c.entity_id, e.c.campaign_id, e.c.name,
+                                  e.c.state, e.c.bid, e.c.budget).where(and_(
+            e.c.profile_id.in_([int(p) for p in v.pids]),
+            e.c.entity_type.in_(list(PRODUCT)))), cx)
+    camps = ents[ents.entity_type.isin(["sbCampaign", "sdCampaign"])].set_index("entity_id")
+    agg = w.groupby(["profile_id", "campaign_id"])[["impressions", "clicks", "spend", "orders",
+                                                    "sales", "ntb_orders"]].sum().reset_index()
+    agg["Brand"] = agg.profile_id.map(names)
+    agg["Campaign"] = agg.campaign_id.map(camps["name"])
+    agg["Type"] = agg.campaign_id.map(camps["entity_type"]).map(PRODUCT)
+    agg["State"] = agg.campaign_id.map(camps["state"]).str.title()
+    agg["Daily budget"] = agg.campaign_id.map(camps["budget"])
+    agg["ACoS"] = agg.spend / agg.sales.where(agg.sales > 0) * 100
+    agg["NTB"] = agg.ntb_orders / agg.orders.where(agg.orders > 0) * 100
+    st.subheader("Campaigns")
+    money = st.column_config.NumberColumn(format="₹%.0f")
+    pct = st.column_config.NumberColumn(format="%.1f%%")
+    st.dataframe(agg.sort_values("spend", ascending=False)[
+        ["Brand", "Type", "Campaign", "State", "Daily budget", "spend", "sales", "ACoS",
+         "orders", "NTB"]].rename(columns={"spend": "Spend", "sales": "Ad sales",
+                                           "orders": "Orders", "NTB": "New to brand"}),
+        hide_index=True, use_container_width=True,
+        column_config={"Daily budget": money, "Spend": money, "Ad sales": money,
+                       "ACoS": pct, "New to brand": st.column_config.NumberColumn(
+                           format="%.0f%%")})
+    st.subheader("Keywords and targets")
+    t = w.groupby(["profile_id", "target_id"])[["clicks", "spend", "orders", "sales"]].sum()
+    t = t.reset_index().merge(ents.rename(columns={"entity_id": "target_id"})[
+        ["target_id", "entity_type", "campaign_id", "name", "bid", "state"]], on="target_id")
+    t["Brand"] = t.profile_id.map(names)
+    t["Type"] = t.entity_type.map(PRODUCT)
+    t["Campaign"] = t.campaign_id.map(camps["name"])
+    t["ACoS"] = t.spend / t.sales.where(t.sales > 0) * 100
+    only = st.toggle("Only those above 40% ACoS or spending with no orders", key="sbsd_bad")
+    if only:
+        t = t[(t.ACoS > 40) | ((t.orders == 0) & (t.spend > 0))]
+    st.dataframe(t.sort_values("spend", ascending=False)[
+        ["Brand", "Type", "Campaign", "name", "bid", "clicks", "spend", "sales", "ACoS",
+         "orders"]].rename(columns={"name": "Keyword or target", "bid": "Bid",
+                                    "clicks": "Clicks", "spend": "Spend", "sales": "Ad sales",
+                                    "orders": "Orders"}),
+        hide_index=True, use_container_width=True,
+        column_config={"Bid": st.column_config.NumberColumn(format="₹%.2f"), "Spend": money,
+                       "Ad sales": money, "ACoS": pct})
 
 
 def page_share():
@@ -1156,6 +1269,7 @@ PAGES = [  # (sidebar section, page, url path, title, Material icon)
     ("Performance", page_products, "products", "Products", "inventory_2"),
     ("Performance", page_placements, "placements", "Placements", "view_quilt"),
     ("Performance", page_search_terms, "search_terms", "Search terms", "search"),
+    ("Performance", page_sbsd, "sbsd", "Brands and Display ads", "ad_group"),
     ("Performance", page_share, "share", "Share of voice", "pie_chart"),
     ("Settings", page_goals, "goals", "Goals and limits", "flag"),
     ("Settings", page_pacing, "pacing", "Budgets and pacing", "savings"),

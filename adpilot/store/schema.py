@@ -452,6 +452,20 @@ def make_engine(url: str) -> Engine:
 
 
 # columns added after a table first shipped: create_all does not add them to old databases
+fact_sbsd_daily = Table(  # Sponsored Brands and Display, per keyword/target per day
+    "fact_sbsd_daily", metadata,
+    Column("profile_id", BigInteger, primary_key=True),
+    Column("date", Date, primary_key=True),
+    Column("target_id", String, primary_key=True),  # SB keyword id or SD target id
+    Column("ad_product", String, nullable=False),  # SB | SD
+    Column("campaign_id", String, nullable=False, index=True),
+    Column("targeting", String),
+    *_measures(),
+    Column("ntb_orders", Integer, nullable=False, default=0),  # new-to-brand
+    Column("ntb_sales", MONEY, nullable=False, default=0),
+    Column("pulled_at", DateTime, nullable=False),
+)
+
 users = Table(  # people who sign in to the dashboard
     "users", metadata,
     Column("id", BigInteger, primary_key=True, autoincrement=True),

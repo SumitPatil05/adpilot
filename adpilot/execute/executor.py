@@ -24,6 +24,7 @@ from adpilot.engine.goals import AccountPolicy, load_account_policies
 from adpilot.store import schema as S
 
 EPS = 1e-6
+SBSD_TYPES = ("sbCampaign", "sbKeyword", "sdCampaign", "sdTarget")
 PLACEMENT_MAX_STEP = 50  # percentage points per step
 REVERT_HOLD = timedelta(days=7)
 
@@ -196,6 +197,8 @@ class Executor:
         """Send one decision to Amazon. Returns (WriteResult or None, value after)."""
         pid, a, new = d["profile_id"], d["action"], d["proposed_value"]
         et, eid = d["entity_type"], str(d["entity_id"])
+        if et in SBSD_TYPES:
+            return self._apply_sbsd(pid, a, et, eid, new), new
         if a == "set_bid":
             ent, idf = API_ENTITY[et]
             return self.api.update_entities(pid, ent, [{idf: eid, "bid": round(float(new),
@@ -232,6 +235,45 @@ class Executor:
                           "learned_at": stmt.excluded.learned_at}))
             return None, new
         raise ValueError(f"no executor for action {a}")
+
+    def _apply_sbsd(self, pid: int, a: str, et: str, eid: str, new):
+        """Sponsored Brands and Display writes (their APIs differ from Sponsored Products)."""
+        e = S.entities
+        if a == "set_bid" and et == "sbKeyword":
+            live = self._live_data(et, eid)
+            r = self.api.update_v3(pid, "/sb/keywords", [{
+                "keywordId": int(eid), "adGroupId": int(live["adGroupId"]),
+                "campaignId": int(live["campaignId"]), "bid": round(float(new), 2)}])
+            vals = {"bid": round(float(new), 2)}
+        elif a == "set_bid" and et == "sdTarget":
+            r = self.api.update_v3(pid, "/sd/targets", [{"targetId": int(eid),
+                                                         "bid": round(float(new), 2)}])
+            vals = {"bid": round(float(new), 2)}
+        elif a in ("set_budget", "set_state") and et == "sbCampaign":
+            item = ({"budget": round(float(new), 2)} if a == "set_budget"
+                    else {"state": str(new).upper()})
+            r = self.api.update_sb_campaigns(pid, [{"campaignId": eid, **item}])
+            vals = item
+        elif a in ("set_budget", "set_state") and et == "sdCampaign":
+            item = ({"budget": round(float(new), 2)} if a == "set_budget"
+                    else {"state": str(new).lower()})
+            r = self.api.update_v3(pid, "/sd/campaigns", [{"campaignId": int(eid), **item}])
+            vals = item
+        else:
+            raise ValueError(f"no executor for {a} on {et}")
+        if r.ok:  # keep our copy current until the next sync
+            if "state" in vals:
+                vals = {"state": vals["state"].upper()}
+            with self.db.begin() as cx:
+                cx.execute(update(e).where(and_(e.c.entity_type == et, e.c.entity_id == eid))
+                           .values(**vals))
+        return r
+
+    def _live_data(self, et: str, eid: str) -> dict:
+        e = S.entities
+        with self.db.connect() as cx:
+            return cx.execute(select(e.c.data).where(and_(
+                e.c.entity_type == et, e.c.entity_id == eid))).scalar() or {}
 
     # ------------------------------------------------------------ revert
     def revert(self, audit_id: int, now: datetime, actor: str = "user") -> Outcome:
@@ -322,7 +364,8 @@ class Executor:
         e = S.entities
         with self.db.connect() as cx:
             return float(cx.execute(select(func.coalesce(func.sum(e.c.budget), 0)).where(and_(
-                e.c.profile_id == pid, e.c.entity_type == "campaign",
+                e.c.profile_id == pid, e.c.entity_type.in_(["campaign", "sbCampaign",
+                                                             "sdCampaign"]),
                 e.c.state == "ENABLED"))).scalar())
 
     def _baseline(self, pid: int, day: date) -> float:

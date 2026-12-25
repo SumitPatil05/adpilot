@@ -13,9 +13,10 @@ from adpilot.engine.goals import load_account_policies
 from adpilot.engine.monitors import MODULE as MONITOR
 from adpilot.engine.monitors import MONITORS, sync_alerts
 from adpilot.engine.optimise import OPTIMISERS, Context
+from adpilot.engine.sbsd import optimise_sbsd
 from adpilot.engine.targeting import TARGETING
 
-ALL_MODULES = OPTIMISERS + TARGETING + MONITORS
+ALL_MODULES = OPTIMISERS + (optimise_sbsd,) + TARGETING + MONITORS
 
 
 def run_engine(db: Engine, now: datetime, global_limits: HardLimits | None = None,

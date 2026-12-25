@@ -233,14 +233,67 @@ class AmazonAdsClient:
                 out += theme.get("bidRecommendationsForTargetingExpressions", [])
         return out
 
+    # ------------------------------------------- Sponsored Brands and Display
+    # SB campaigns are on v4 (JSON body, upper-case states); SB keywords and everything SD
+    # are on the older v3 shape (query-string filters, arrays, lower-case states).
+    SB_V4 = "application/vnd.sbcampaignresource.v4+json"
+
+    def sb_campaigns(self, profile_id: int) -> list[dict]:
+        out, body = [], {"stateFilter": {"include": ["ENABLED", "PAUSED"]}, "maxResults": 100}
+        while True:
+            r = self._request("POST", "/sb/v4/campaigns/list", profile_id, headers={
+                "Content-Type": self.SB_V4, "Accept": self.SB_V4}, json=body).json()
+            out += r.get("campaigns", [])
+            if not r.get("nextToken"):
+                return out
+            body["nextToken"] = r["nextToken"]
+
+    def _v3_list(self, profile_id: int, path: str) -> list[dict]:
+        out, start = [], 0
+        while True:
+            page = self._request("GET", path, profile_id, params={
+                "stateFilter": "enabled,paused", "startIndex": start, "count": 5000}).json()
+            out += page
+            if len(page) < 5000:
+                return out
+            start += 5000
+
+    def sb_keywords(self, profile_id: int) -> list[dict]:
+        return self._v3_list(profile_id, "/sb/keywords")
+
+    def sd_campaigns(self, profile_id: int) -> list[dict]:
+        return self._v3_list(profile_id, "/sd/campaigns")
+
+    def sd_targets(self, profile_id: int) -> list[dict]:
+        return self._v3_list(profile_id, "/sd/targets")
+
+    def update_sb_campaigns(self, profile_id: int, items: list[dict]) -> WriteResult:
+        if not self.s.writes_allowed:
+            raise ReadOnlyError("writes to Amazon are switched off (ADPILOT_AMAZON_WRITES)")
+        r = self._request("PUT", "/sb/v4/campaigns", profile_id, headers={
+            "Content-Type": self.SB_V4, "Accept": self.SB_V4}, json={"campaigns": items})
+        res = r.json()["campaigns"]
+        return WriteResult(res.get("success", []), res.get("error", []),
+                           r.headers.get("x-amz-request-id"))
+
+    def update_v3(self, profile_id: int, path: str, items: list[dict]) -> WriteResult:
+        """PUT /sb/keywords, /sd/campaigns or /sd/targets: one result per item."""
+        if not self.s.writes_allowed:
+            raise ReadOnlyError("writes to Amazon are switched off (ADPILOT_AMAZON_WRITES)")
+        r = self._request("PUT", path, profile_id, json=items)
+        ok, err = [], []
+        for i, x in enumerate(r.json()):
+            (ok if x.get("code") == "SUCCESS" else err).append({**x, "index": i})
+        return WriteResult(ok, err, r.headers.get("x-amz-request-id"))
+
     # ------------------------------------------------------------ Reporting v3
     def request_report(self, profile_id: int, report_type: str, start: date, end: date,
                        columns: list[str], group_by: list[str], time_unit: str = "DAILY",
-                       name: str | None = None) -> str:
+                       name: str | None = None, ad_product: str = "SPONSORED_PRODUCTS") -> str:
         body = {
             "name": name or f"adpilot {report_type} {start}..{end}",
             "startDate": start.isoformat(), "endDate": end.isoformat(),
-            "configuration": {"adProduct": "SPONSORED_PRODUCTS", "groupBy": group_by,
+            "configuration": {"adProduct": ad_product, "groupBy": group_by,
                               "columns": columns, "reportTypeId": report_type,
                               "timeUnit": time_unit, "format": "GZIP_JSON"},
         }
@@ -279,9 +332,10 @@ class AmazonAdsClient:
         return json.loads(data)
 
     def get_report(self, profile_id: int, report_type: str, start: date, end: date,
-                   columns: list[str], group_by: list[str], time_unit: str = "DAILY"):
+                   columns: list[str], group_by: list[str], time_unit: str = "DAILY",
+                   ad_product: str = "SPONSORED_PRODUCTS"):
         rid = self.request_report(profile_id, report_type, start, end, columns, group_by,
-                                  time_unit)
+                                  time_unit, ad_product=ad_product)
         return self.wait_report(profile_id, rid)
 
     # -------------------------------------------------------- Marketing Stream
