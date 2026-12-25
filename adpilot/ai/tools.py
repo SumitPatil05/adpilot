@@ -358,6 +358,78 @@ class Tools:
         return clean({"alerts": out})
 
 
+    def budget_pace(self, brand: str | None = None) -> dict:
+        """This month's spend against each brand's monthly budget and the forecast."""
+        from adpilot.engine import pacing as P
+        today = self.today() + timedelta(days=1)
+        out = []
+        for pid in self.brands(brand):
+            b = P.budgets_for(self.db, pid, today).get("")
+            if not b:
+                out.append({"brand": self.brand_name([pid]), "monthly_budget": None})
+                continue
+            f = P.forecast(self.db, pid, b, today)
+            out.append({"brand": self.brand_name([pid]), "month": f"{today:%B %Y}",
+                        "monthly_budget": b, "spent": round(f.spent),
+                        "forecast": round(f.projected), "status": f.status,
+                        "room_per_day": round(f.ideal_daily), "days_left": f.days_left})
+        return clean({"brands": out})
+
+    def share_of_voice(self, brand: str, queries: int = 15) -> dict:
+        """Brand Analytics query shares and top-of-search share on brand-name keywords."""
+        from adpilot.engine import share as SH
+        pids = self.brands(brand)
+        if len(pids) != 1:
+            raise ToolError(f"name one brand (got {brand!r})")
+        pid = pids[0]
+        q = SH.query_share(self.db, [pid])
+        out: dict = {"brand": self.brand_name([pid])}
+        if len(q):
+            wk = q["week_start"].max()
+            last = q[q["week_start"] == wk].sort_values("query_volume", ascending=False)
+            out["week_start"] = str(wk)
+            out["queries"] = [{"query": r.search_query, "searches": int(r.query_volume),
+                               "impression_share": round(r.impression_share, 4),
+                               "click_share": round(r.click_share, 4),
+                               "purchase_share": round(r.purchase_share, 4)}
+                              for r in last.head(min(int(queries), 50)).itertuples()]
+        kws = SH.branded_keywords(self.db, pid, out["brand"])
+        if len(kws):
+            end = self.today()
+            d = SH.top_share_daily(self.db, [pid], end - timedelta(days=13), end,
+                                   kws["target_id"].tolist())
+            cut = end - timedelta(days=6)
+            out["brand_terms_top_of_search_share"] = {
+                "last_7_days": SH.weighted_share(d[d["date"] >= cut]),
+                "previous_7_days": SH.weighted_share(d[d["date"] < cut])}
+        return clean(out)
+
+    def ad_types(self, start: str, end: str, brand: str | None = None) -> dict:
+        """Sponsored Products, Brands and Display side by side, with new-to-brand orders."""
+        from adpilot.engine.sbsd import sbsd_summary
+        pids = self.brands(brand)
+        s, e = _d(start), _d(end)
+        camp, _, _ = self._facts(pids, s, e)
+        k = M.kpis(camp)
+        rows = [{"ad_type": "Sponsored Products", "spend": k.get("spend"),
+                 "ad_sales": k.get("ad_sales"), "orders": k.get("orders"),
+                 "acos": k.get("acos")}]
+        x = sbsd_summary(self.db, pids, s, e)
+        names = {"SB": "Sponsored Brands", "SD": "Sponsored Display"}
+        for prod, g in x.groupby("ad_product") if len(x) else ():
+            sp, sa = float(g.spend.sum()), float(g.ad_sales.sum())
+            rows.append({"ad_type": names[prod], "spend": sp, "ad_sales": sa,
+                         "orders": int(g.orders.sum()), "acos": sp / sa if sa else None,
+                         "new_to_brand_orders": int(g.ntb_orders.sum()),
+                         "new_to_brand_sales": float(g.ntb_sales.sum())})
+        tot_sp = sum(r["spend"] or 0 for r in rows)
+        tot_sa = sum(r["ad_sales"] or 0 for r in rows)
+        return clean({"brand": self.brand_name(pids), "start": start, "end": end,
+                      "by_ad_type": rows, "all_ad_types": {
+                          "spend": tot_sp, "ad_sales": tot_sa,
+                          "acos": tot_sp / tot_sa if tot_sa else None}})
+
+
 def _find_event(name: str, today: date) -> cal.SaleEvent:
     n = name.lower()
     past = [e for e in cal.EVENTS if e.start <= today]
@@ -442,8 +514,23 @@ TOOL_SPECS = [
                                "executed", "reverted", "blocked", "proposed", None]},
                            "limit": {"type": "integer"}},
                           ["brand", "since", "until", "status", "limit"])},
-    {"name": "alerts", "description": "Open alerts (anomalies, stock, sale events, data feeds).",
+    {"name": "alerts", "description": "Open alerts (anomalies, stock, listing problems, "
+     "sales slumps such as bad reviews, sale events, data feeds).",
      "input_schema": _obj({"brand": _BRAND}, ["brand"])},
+    {"name": "budget_pace", "description": "This month's spend against each brand's monthly "
+     "budget: spent so far, month-end forecast, over/under/on pace, daily room left.",
+     "input_schema": _obj({"brand": _BRAND}, ["brand"])},
+    {"name": "share_of_voice", "description": "One brand's share of impressions, clicks and "
+     "purchases on its top searches (Brand Analytics, weekly) and its top-of-search share "
+     "on its own brand-name keywords (last 7 days vs the 7 before).",
+     "input_schema": _obj({"brand": {"type": "string"},
+                           "queries": {"type": "integer"}}, ["brand", "queries"])},
+    {"name": "ad_types", "description": "Sponsored Products, Sponsored Brands and Sponsored "
+     "Display side by side for a date range: spend, ad sales, orders, ACoS, and new-to-brand "
+     "orders (SB/SD), plus the total across all ad types. get_kpis and the other tools cover "
+     "Sponsored Products only.",
+     "input_schema": _obj({"start": _DATE, "end": _DATE, "brand": _BRAND},
+                          ["start", "end", "brand"])},
 ]
 
 

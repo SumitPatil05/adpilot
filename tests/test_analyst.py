@@ -182,7 +182,7 @@ def test_claude_tool_loop_wiring(db):
     ans = a.ask("What was Voltra's ACoS last week?")
     assert ans.mode == "claude" and ans.tool_calls[0]["name"] == "get_kpis"
     first = client.calls[0]
-    assert first["model"] == "claude-sonnet-5-5"
+    assert first["model"] == "claude-opus-5-5"
     assert all(t["strict"] for t in first["tools"])
     assert first["fallbacks"] == "default"
     assert "only numbers returned by your tools" in first["system"]

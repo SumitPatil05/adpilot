@@ -1327,6 +1327,11 @@ def chat_tab(eng, pids, accts, brand):
     user = st.session_state.get("user_name") or "Team"
     st.caption("AdPilot posts here after every change it makes, when an alert opens or "
                "clears, and with a morning brief. Ask it anything about the accounts.")
+    if not get_settings().ai_enabled:
+        st.caption(":material/info: Answers come from AdPilot's built-in analyst, which "
+                   "handles common questions. Switch on Claude for open-ended analysis: sign "
+                   "in with `ant auth login` (or add an Anthropic API key) and set "
+                   "ADPILOT_AI_MODE=claude.")
     box = st.container(height=560)
     msgs = chat.messages(pids, limit=80)
     action_ids = [i["audit_id"] for m in msgs for i in (m["items"] or [])]

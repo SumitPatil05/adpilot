@@ -18,7 +18,7 @@ def test_sbsd_pull_decide_execute_and_revert(live):  # noqa: F811
     assert n["SB"] > 100 and n["SD"] > 100
     assert {"sbCampaign", "sbKeyword", "sdCampaign", "sdTarget"} <= set(types)
 
-    now, ds, done = cycle(live)
+    now, ds, _ = cycle(live)
     sb = [d for d in ds if d.entity_type in ("sbKeyword", "sdTarget", "sbCampaign",
                                               "sdCampaign") and d.status == "proposed"]
     by = {(d.profile_id, d.label.split(" · ")[0], d.action): d for d in sb}
@@ -47,3 +47,12 @@ def test_sbsd_pull_decide_execute_and_revert(live):  # noqa: F811
                if r["entity_id"] == cut.entity_id and r["status"] == "executed")
     live.exe.revert(row["id"], now, actor="user:Asha")
     assert abs(k.bid - cut.current_value) < 0.01
+
+    # the analyst answers about all ad types (offline here; Claude gets the same tool)
+    from adpilot.ai.analyst import Analyst
+    from adpilot.config import Settings
+    a = Analyst(db, Settings(_env_file=None))
+    ans = a.ask("How did Sponsored Brands and Display do for Voltra in the last 7 days?")
+    assert ans.tool_calls[0]["name"] == "ad_types"
+    assert "Sponsored Brands:" in ans.text and "Sponsored Display:" in ans.text
+    assert "new-to-brand orders" in ans.text

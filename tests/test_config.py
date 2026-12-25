@@ -14,13 +14,13 @@ def test_defaults_are_mock_and_offline(monkeypatch):
     assert s.limits.kill_switch is False
 
 
-def test_claude_mode_needs_key(monkeypatch):
+def test_claude_mode_with_key_or_cli_sign_in(monkeypatch):
+    # without a key the Anthropic SDK uses `ant auth login` (or ANTHROPIC_API_KEY)
     monkeypatch.setenv("ADPILOT_AI_MODE", "claude")
     monkeypatch.delenv("ADPILOT_ANTHROPIC_API_KEY", raising=False)
-    with pytest.raises(ValueError, match="ANTHROPIC_API_KEY"):
-        Settings(_env_file=None)
-    monkeypatch.setenv("ADPILOT_ANTHROPIC_API_KEY", "sk-test")
     assert Settings(_env_file=None).ai_enabled
+    monkeypatch.setenv("ADPILOT_ANTHROPIC_API_KEY", "sk-test")
+    assert Settings(_env_file=None).anthropic_api_key.get_secret_value() == "sk-test"
 
 
 def test_real_mode_switches_to_india_host(monkeypatch):

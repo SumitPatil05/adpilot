@@ -16,7 +16,6 @@ from __future__ import annotations
 
 import argparse
 import os
-from datetime import timedelta
 
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
@@ -107,50 +106,14 @@ def create_server(db: Engine, api=None, refresh=None, client: str = "MCP client"
     @srv.tool(description="This month's spend against each brand's monthly budget, with the "
                           "month-end forecast and the daily room left.")
     def budget_pace(brand: str | None = None) -> dict:
-        from adpilot.engine import pacing as P
-        t = tools()
-        today = t.today() + timedelta(days=1)
-        out = []
-        for pid in t.brands(brand):
-            b = P.budgets_for(db, pid, today).get("")
-            if not b:
-                out.append({"brand": t.brand_name([pid]), "monthly_budget": None})
-                continue
-            f = P.forecast(db, pid, b, today)
-            out.append({"brand": t.brand_name([pid]), "month": f"{today:%B %Y}",
-                        "monthly_budget": b, "spent": round(f.spent), "forecast":
-                        round(f.projected), "status": f.status, "room_per_day":
-                        round(f.ideal_daily), "days_left": f.days_left})
-        return {"brands": out}
+        return tools().budget_pace(brand)
 
     @srv.tool(description="Share of voice for a brand: its share of impressions, clicks and "
                           "purchases on its top search queries in the latest Brand Analytics "
                           "week, and the top-of-search share on its own brand-name keywords.")
     def share_of_voice(brand: str, queries: int = 15) -> dict:
-        from adpilot.engine import share as SH
-        pid = pid_of(brand)
-        t = tools()
-        q = SH.query_share(db, [pid])
-        out: dict = {"brand": t.brand_name([pid])}
-        if len(q):
-            wk = q["week_start"].max()
-            last = q[q["week_start"] == wk].sort_values("query_volume", ascending=False)
-            out["week_start"] = str(wk)
-            out["queries"] = [{"query": r.search_query, "searches": int(r.query_volume),
-                               "impression_share": round(r.impression_share, 4),
-                               "click_share": round(r.click_share, 4),
-                               "purchase_share": round(r.purchase_share, 4)}
-                              for r in last.head(min(int(queries), 50)).itertuples()]
-        kws = SH.branded_keywords(db, pid, out["brand"])
-        if len(kws):
-            end = t.today()
-            d = SH.top_share_daily(db, [pid], end - timedelta(days=13), end,
-                                   kws["target_id"].tolist())
-            cut = end - timedelta(days=6)
-            out["brand_terms_top_of_search_share"] = {
-                "last_7_days": SH.weighted_share(d[d["date"] >= cut]),
-                "previous_7_days": SH.weighted_share(d[d["date"] < cut])}
-        return out
+        pid_of(brand)
+        return tools().share_of_voice(brand, queries)
 
     @srv.tool(description="Find keyword, target or campaign ids by name, to use with the "
                           "change tools.")

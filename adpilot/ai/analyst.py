@@ -80,13 +80,16 @@ class Analyst:
         if self._client is None:
             import anthropic
             self._client = anthropic.Anthropic(
-                api_key=self.s.anthropic_api_key.get_secret_value())
+                api_key=self.s.anthropic_api_key.get_secret_value()) \
+                if self.s.anthropic_api_key else anthropic.Anthropic()  # `ant auth login`
         return self._client
 
     def system_prompt(self) -> str:
         return (
-            "You are AdPilot's performance analyst for Amazon Sponsored Products in India "
-            "(currency INR, ₹). Answer questions about the brands' advertising using only "
+            "You are AdPilot's performance analyst for Amazon Ads in India (currency INR, ₹). "
+            "Most tools cover Sponsored Products; ad_types adds Sponsored Brands and "
+            "Sponsored Display, so use it when asked about those or about total ad spend. "
+            "Answer questions about the brands' advertising using only "
             "numbers returned by your tools: never estimate, never do arithmetic the tools "
             "did not do, and say so when a tool has no data. Resolve relative dates "
             "against today's date from list_accounts; 'last 7 days' ends yesterday, since "
@@ -233,6 +236,14 @@ def parse(q: str, tools: Tools) -> dict:
                                                    r"than last|last year", ql)
                 else "sale_event")
         return p | {"tool": tool, "args": {"name": ql, "brand": brand}}
+    if re.search(r"sponsored brands?|sponsored display|\bsb\b|\bsd\b|ad types?|"
+                 r"new.to.brand|all ads|total ad spend", ql):
+        return p | {"tool": "ad_types", "args": base}
+    if re.search(r"monthly budget|pace|pacing|month.end|on track", ql):
+        return p | {"tool": "budget_pace", "args": {"brand": brand}}
+    if brand and re.search(r"share of voice|brand terms?|brand name|rival|competitor.*"
+                           r"(bid|brand)", ql):
+        return p | {"tool": "share_of_voice", "args": {"brand": brand, "queries": 5}}
     if "alert" in ql or "anything wrong" in ql or "any problem" in ql:
         return p | {"tool": "alerts", "args": {"brand": brand}}
     if re.search(r"what did (adpilot|you)|what has adpilot|adpilot (do|change|did)|"
@@ -287,6 +298,45 @@ def _settle_note(out: dict) -> str:
 
 def render(name: str, args: dict, out: dict, p: dict) -> str:
     label = p["label"]
+    if name == "ad_types":
+        parts = []
+        for r in out.get("by_ad_type", []):
+            if not r.get("spend"):
+                continue
+            ntb = (f", {r['new_to_brand_orders']:,} new-to-brand orders"
+                   if r.get("new_to_brand_orders") is not None else "")
+            parts.append(f"{r['ad_type']}: {inr(r['spend'])} spend, {inr(r.get('ad_sales'))} "
+                         f"ad sales, ACoS {pct(r.get('acos'))}{ntb}")
+        t = out.get("all_ad_types") or {}
+        return (f"{out.get('brand')}, {label}, by ad type. " + "; ".join(parts) + ". "
+                f"All ad types: {inr(t.get('spend'))} spend, {inr(t.get('ad_sales'))} ad "
+                f"sales, ACoS {pct(t.get('acos'))}.") if parts else f"No ad data for {label}."
+    if name == "budget_pace":
+        lines = []
+        for b in out.get("brands", []):
+            if not b.get("monthly_budget"):
+                lines.append(f"{b['brand']} has no monthly budget set.")
+                continue
+            word = {"over": "heading over", "under": "heading under", "on": "on pace for"}[
+                b["status"]]
+            lines.append(f"{b['brand']} has spent {inr(b['spent'])} of its "
+                         f"{inr(b['monthly_budget'])} {b['month']} budget and is {word} it "
+                         f"(forecast {inr(b['forecast'])}, {b['days_left']} days left, about "
+                         f"{inr(b['room_per_day'])} a day of room).")
+        return " ".join(lines) or "No monthly budgets are set."
+    if name == "share_of_voice":
+        bt = out.get("brand_terms_top_of_search_share") or {}
+        line = f"{out['brand']}: "
+        if bt:
+            line += (f"top-of-search share on its brand-name keywords was "
+                     f"{pct(bt.get('last_7_days'))} in the last 7 days vs "
+                     f"{pct(bt.get('previous_7_days'))} the week before. ")
+        qs = out.get("queries") or []
+        if qs:
+            line += (f"Week of {out['week_start']}, top searches: " + "; ".join(
+                f"{q['query']} ({pct(q['click_share'])} of clicks, "
+                f"{pct(q['purchase_share'])} of purchases)" for q in qs[:5]) + ".")
+        return line.strip()
     if name == "get_kpis":
         if out.get("note"):
             return f"No data for {label}."

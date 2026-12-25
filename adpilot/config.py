@@ -86,7 +86,7 @@ class Settings(BaseSettings):
     ai_mode: AIMode = AIMode.OFFLINE
     anthropic_api_key: SecretStr | None = None
     ai_model: str = "claude-opus-5-5"
-    ai_chat_model: str = "claude-sonnet-5-5"
+    ai_chat_model: str = "claude-opus-5-5"
 
     smtp_host: str | None = None
     """Client emails (weekly reports). Without it, emails wait in the dashboard's outbox."""
@@ -103,10 +103,6 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def _check(self) -> Settings:
-        if self.ai_mode is AIMode.CLAUDE and not (
-            self.anthropic_api_key and self.anthropic_api_key.get_secret_value()
-        ):
-            raise ValueError("ADPILOT_AI_MODE=claude needs ADPILOT_ANTHROPIC_API_KEY")
         if self.amazon_mode is AmazonMode.REAL and self.amazon_base_url == MOCK_HOST:
             # Switching to the real API should be one setting; pick the India host for it.
             self.amazon_base_url = AMAZON_EU_HOST

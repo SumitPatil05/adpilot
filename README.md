@@ -245,6 +245,22 @@ After the build order (features from the Skai, Pacvue and Hector comparison)
 - [x] Share of voice and brand-term defence
 - [x] MCP server for other AI agents
 
+Additional features (2026-12-25)
+- [x] Sign-in with roles: agency admin, analyst, brand viewer (sees only their own brands,
+  read-only). Create the first admin with `python -m adpilot.auth add --role admin you@agency.in`;
+  more users on Settings > Users. Until a user exists, the old shared password applies.
+- [x] Weekly client report, sent automatically: PDF and Excel to each brand's own contact
+  list only (Reports page), daily cap `ADPILOT_EMAIL_DAILY_CAP`, stopped by the kill switch,
+  every email in the outbox. Without `ADPILOT_SMTP_HOST` emails are queued, not sent.
+- [x] Sponsored Brands and Sponsored Display: pulled through the API, optimised (bids,
+  budgets) inside the same hard limits, audited and revertible; page "Brands and Display ads".
+- [x] Product sales slumps (e.g. after bad reviews): alert when a product's orders fall far
+  below normal while its ad clicks hold. Review topics come from Amazon's Customer Feedback
+  API, which does not cover India yet; the slump alert works everywhere.
+- [x] Claude analyst: covers all ad types, pacing and share of voice. Switch on with
+  `ant auth login` (or `ADPILOT_ANTHROPIC_API_KEY`) and `ADPILOT_AI_MODE=claude`; test with
+  `python -m adpilot.ai.check`. Model `claude-opus-5-5`.
+
 ## Proof run results (simulated month, rerun 2026-12-21)
 
 Same simulated accounts, goals, brand policies and events for both arms; figures from

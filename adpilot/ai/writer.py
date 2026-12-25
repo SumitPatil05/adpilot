@@ -41,7 +41,8 @@ class Writer:
         if self._client is None:
             import anthropic
             self._client = anthropic.Anthropic(
-                api_key=self.s.anthropic_api_key.get_secret_value())
+                api_key=self.s.anthropic_api_key.get_secret_value()) \
+                if self.s.anthropic_api_key else anthropic.Anthropic()  # `ant auth login`
         return self._client
 
     def _json_call(self, system: str, payload: dict, schema: dict) -> dict | None:
