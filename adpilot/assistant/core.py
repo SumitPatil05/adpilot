@@ -443,31 +443,43 @@ class Assistant:
         names = {p: n for n, p in self._brands().items()}
         out = []
         for pid in pids:
+            f = S.fact_placement_daily
             with self.db.connect() as cx:
                 today = float(cx.execute(select(func.coalesce(func.sum(h.c.cost), 0)).where(
                     and_(h.c.profile_id == pid, h.c.hour >= day0, h.c.hour < now))).scalar())
-                week = cx.execute(select(func.sum(h.c.cost)).where(and_(
-                    h.c.profile_id == pid, h.c.hour >= day0 - timedelta(days=7),
-                    h.c.hour < day0))).scalar()
-                by_now = cx.execute(select(func.sum(h.c.cost)).where(and_(
-                    h.c.profile_id == pid, h.c.hour >= day0 - timedelta(days=7),
-                    h.c.hour < day0, func.extract("hour", h.c.hour) < now.hour))).scalar()
+                week = cx.execute(select(func.sum(f.c.cost)).where(and_(
+                    f.c.profile_id == pid, f.c.date >= now.date() - timedelta(days=7),
+                    f.c.date < now.date()))).scalar()
+                days = cx.execute(select(func.count(func.distinct(f.c.date))).where(and_(
+                    f.c.profile_id == pid, f.c.date >= now.date() - timedelta(days=7),
+                    f.c.date < now.date()))).scalar() or 0
+                # share of a day's spend usually gone by this hour, from full days of stream
+                hours = pd.DataFrame(cx.execute(select(
+                    func.date_trunc("day", h.c.hour).label("d"),
+                    func.extract("hour", h.c.hour).label("hr"), func.sum(h.c.cost)).where(and_(
+                        h.c.profile_id == pid, h.c.hour >= day0 - timedelta(days=7),
+                        h.c.hour < day0)).group_by("d", "hr")).all(), columns=["d", "hr", "c"])
                 budget = float(cx.execute(select(func.coalesce(func.sum(e.c.budget), 0)).where(
                     and_(e.c.profile_id == pid, e.c.entity_type == "campaign",
                          e.c.state == "ENABLED"))).scalar())
-            share = float(by_now) / float(week) if week and by_now else now.hour / 24
-            usual_day = float(week) / 7 if week else None
+            full = hours.groupby("d").filter(lambda g: len(g) >= 24) if len(hours) else hours
+            if len(full) and full.d.nunique() >= 2:
+                tot = float(full.c.sum())
+                share = float(full[full.hr < now.hour].c.sum()) / tot if tot else now.hour / 24
+            else:
+                share = now.hour / 24
+            usual_day = float(week) / days if week and days else None
             line = f"*{names.get(pid, pid)}*: {_inr(today)} spent so far today"
-            if usual_day and share > 0.02:
+            if usual_day and share > 0.05:
                 expected = share * usual_day
                 ratio = today / expected
                 pace = ("running well ahead of a normal day" if ratio > 1.3 else
                         "a little ahead of a normal day" if ratio > 1.1 else
                         "well behind a normal day" if ratio < 0.7 else
                         "a little behind a normal day" if ratio < 0.9 else "on pace")
-                line += (f", {pace} (by {W.clock(now.time().replace(minute=0))} the last "
-                         f"7 days averaged {_inr(expected)}; a full day is about "
-                         f"{_inr(usual_day)}).")
+                line += (f", {pace} (a normal day is about {_inr(usual_day)}, and about "
+                         f"{_inr(expected)} of it is usually spent by "
+                         f"{W.clock(now.time().replace(minute=0))}).")
             else:
                 line += "."
             if budget and today / budget > 0.5:
@@ -524,7 +536,7 @@ class Assistant:
                                         for k, v in g.items()} for g in before],
                             "start_value": cur, "scopes": scopes})
         fmt = (lambda v: f"{v:.2f}") if metric == "roas" else _pct
-        was = (f" (it was {fmt(old['value'])})" if old and old["kind"] == kind else "")
+        was = (f" (the goal was {fmt(old['value'])})" if old and old["kind"] == kind else "")
         on = self._target_name(req)
         tighter = cur is not None and ((metric != "roas" and value < cur) or
                                        (metric == "roas" and value > cur))
@@ -1022,7 +1034,10 @@ class Assistant:
         brand = f" ({self._brand_of(profile_id)})" if profile_id else ""
         lines = [f"{V.greeting(now)}, team! Plan for today{brand}:"]
         for t in today:
-            lines.append(f"• {t['summary']} ({W.clock(t['next_run_at'].time())})")
+            r = Request.from_json(t["request"])
+            at = "" if r.schedule and r.schedule.get("every") else \
+                f" ({W.clock(t['next_run_at'].time())})"
+            lines.append(f"• {t['summary']}{at}")
         for t in ongoing[:6]:
             lines.append(f"• Ongoing: {t['summary']}")
         lines.append("• Routine: pacing checks every hour, bids and budgets on every brand, "

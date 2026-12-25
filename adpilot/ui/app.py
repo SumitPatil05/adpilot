@@ -1341,8 +1341,16 @@ def chat_tab(eng, pids, accts, brand):
                    "in with `ant auth login` (or add an Anthropic API key) and set "
                    "ADPILOT_AI_MODE=claude.")
     main, side = st.columns([3, 1])
+    show = main.segmented_control(
+        "Show", ["Conversation", "Everything"], default="Conversation",
+        label_visibility="collapsed", key="chat_show",
+        help="Conversation: messages, tasks, reports, plans and meeting recaps. Everything "
+             "adds each change AdPilot makes and every alert.")
     box = main.container(height=560)
-    msgs = chat.messages(pids, limit=80)
+    msgs = chat.messages(pids, limit=300)
+    if show != "Everything":
+        msgs = [m for m in msgs if m["kind"] not in ("actions", "alert")]
+    msgs = msgs[-80:]
     action_ids = [i["audit_id"] for m in msgs for i in (m["items"] or [])]
     reverted = chat.reverted_ids(action_ids)
     with box:
@@ -1371,6 +1379,7 @@ def chat_tab(eng, pids, accts, brand):
                                 with right.popover("Don't do this again"):
                                     dont_again(chat, pipe, it["audit_id"], user,
                                                f"{m['id']}-{it['audit_id']}")
+    _scroll_chat_to_bottom(len(msgs))
     from adpilot.assistant.core import Assistant
     helper = Assistant(eng, get_settings(), api=pipe.api, refresh=pipe.sync_entities)
     with side:
@@ -1379,8 +1388,32 @@ def chat_tab(eng, pids, accts, brand):
     if q:
         pid = pids[0] if brand else None
         with st.spinner(f"{agent} is typing..."):
-            helper.handle(pipe.clock.now(), user, q, profile_id=pid)
+            helper.handle(clock_now(pipe), user, q, profile_id=pid)
         st.rerun()
+
+
+def _scroll_chat_to_bottom(n: int) -> None:
+    """Open the chat at the newest message, like any chat app."""
+    import streamlit.components.v1 as components
+    components.html(f"""<script>/* {n} */
+      const go = () => window.parent.document.querySelectorAll(
+          '[data-testid="stVerticalBlockBorderWrapper"]').forEach(el => {{
+        const box = el.querySelector(':scope > div') || el;
+        [el, box].forEach(b => {{ if (b.scrollHeight > b.clientHeight + 20)
+          b.scrollTop = b.scrollHeight; }});
+      }});
+      setTimeout(go, 300); setTimeout(go, 1200);
+    </script>""", height=0)
+
+
+def clock_now(pipe) -> datetime:
+    """The API's clock, or the newest data hour when the API can't be reached."""
+    try:
+        return pipe.clock.now()
+    except httpx.HTTPError:
+        with pipe.db.connect() as cx:
+            last = cx.execute(select(func.max(S.stream_hourly.c.hour))).scalar()
+        return (last + timedelta(hours=1)) if last else datetime.now()
 
 
 def tasks_panel(helper, pipe, pids, names):
@@ -1390,7 +1423,7 @@ def tasks_panel(helper, pipe, pids, names):
     open_ = helper.tasks(("needs_info", "scheduled", "active"), profile_ids=pids)
     if not open_:
         st.caption("Nothing pending. Tasks you give in the chat show up here.")
-    now = pipe.clock.now()
+    now = clock_now(pipe)
     for t in open_:
         with st.container(border=True):
             st.markdown(t["summary"])
