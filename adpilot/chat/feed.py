@@ -78,11 +78,14 @@ class TeamChat:
 
     # ------------------------------------------------------------ storage
     def post(self, at: datetime, profile_id: int | None, author: str, kind: str, text: str,
-             items: list | None = None, ref: str | None = None) -> int | None:
-        """Add a message. A message with a ``ref`` already posted is not posted again."""
+             items: list | None = None, ref: str | None = None,
+             conversation: str | None = None, task_id: int | None = None) -> int | None:
+        """Add a message. A message with a ``ref`` already posted is not posted again.
+        ``conversation``: None is the in-app team chat; "teams:<id>" a Teams chat."""
         c = S.chat_messages
         vals = {"at": at, "profile_id": profile_id, "author": author, "kind": kind,
-                "text": text, "items": items, "ref": ref}
+                "text": text, "items": items, "ref": ref, "conversation": conversation,
+                "task_id": task_id}
         with self.db.begin() as cx:
             if self.db.dialect.name == "postgresql":
                 q = pg_insert(c).values(**vals).on_conflict_do_nothing(
@@ -93,10 +96,13 @@ class TeamChat:
             return cx.execute(c.insert().values(**vals).returning(c.c.id)).scalar()
 
     def messages(self, profile_ids: list[int] | None = None, limit: int = 200,
-                 since: datetime | None = None) -> list[dict]:
-        """Oldest first. Agency-wide messages (no brand) are always included."""
+                 since: datetime | None = None, conversation: str | None = None
+                 ) -> list[dict]:
+        """Oldest first. Agency-wide messages (no brand) are always included. By default
+        the in-app team chat; pass a conversation for another (e.g. a Teams chat)."""
         c = S.chat_messages
-        q = select(c)
+        q = select(c).where(c.c.conversation.is_(None) if conversation is None
+                            else c.c.conversation == conversation)
         if profile_ids:
             q = q.where(c.c.profile_id.in_(profile_ids) | c.c.profile_id.is_(None))
         if since:

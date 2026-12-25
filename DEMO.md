@@ -36,6 +36,24 @@ Pick the opening that fits the room:
 2. Point at **Today so far**: live hourly numbers from Amazon Marketing Stream. ACoS is
    marked *early* because most orders land hours after the click.
 
+## Working with Asha (3 minutes)
+
+The pitch: Asha does the job of an account executive. You talk to her the way you would
+to the person on your team.
+
+- **Team chat** page. Show the story from the week: Priya asked for a daily pacing update
+  at 6 pm (it arrives every evening, "as promised"); asked to bring ACoS down to 14%, Asha
+  asked "which brand?", set Mirevo's goal and sent progress updates; after the Kelvora
+  Zoom call Asha posted a recap and did what was asked (a negative keyword, a 2-day
+  budget push on the air fryer that ended on time, a report the next morning); Neha asked
+  "are you a bot?" and got a straight answer.
+- The **Tasks** panel on the right: everything pending, with a Stop button.
+- Live: type "let me know if Voltra's spend crosses 20k today" or "send me Kelvora's
+  wasted spend report now". Then "what's on your plate?".
+- The **morning plan** and **end-of-day note** in the chat, like a colleague's stand-up.
+- Same thing in Microsoft Teams (TEAMS.md), and tasks from Teams, Zoom or Google Meet
+  meeting transcripts.
+
 ## What it did and why (3 minutes)
 
 3. **Team chat** tab. Scroll to this morning's brief for each brand, then open one of
@@ -87,11 +105,11 @@ Pick the opening that fits the room:
   logged, any change reverts in one click, and the kill switch stops it.
 - **Does it use AI?** Decisions are rules and statistics you can audit. Claude writes the
   explanations, briefs and chat answers (offline templates in this demo).
-- **What can't it do yet?** Catch a conversion drop on one product that has no listing
-  cause (such as a bad review) in under about a day; Sponsored Brands and Display; DSP
+- **Is Asha a person?** No, and she says so when asked. She works under a name so the
+  team can talk to her naturally.
+- **What can't it do yet?** Join a live call (it reads the transcript afterwards); DSP
   and Amazon Marketing Cloud; organic rank tracking (Amazon has no official API for it,
-  so share of voice uses Brand Analytics instead); connect to Slack or Teams (it has its
-  own team chat for now).
+  so share of voice uses Brand Analytics instead); Slack (Teams first).
 
 ## Close
 

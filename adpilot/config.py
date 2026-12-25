@@ -88,6 +88,29 @@ class Settings(BaseSettings):
     ai_model: str = "claude-opus-5-5"
     ai_chat_model: str = "claude-opus-5-5"
 
+    agent_name: str = "Asha"
+    """The name AdPilot works under in chats and meetings. It still says it is an AI if asked."""
+    agent_role: str = "account executive"
+    work_start: str = "09:30"
+    """Working hours for routine messages (morning plan, end-of-day update, non-urgent news).
+    AdPilot keeps working round the clock; urgent alerts go out at any hour."""
+    work_end: str = "18:30"
+    work_days: str = "0,1,2,3,4,5"
+    """Days with routine messages, 0 = Monday."""
+
+    teams_meeting_organizers: str | None = None
+    """Teams meetings: Entra user ids (comma-separated) whose meeting transcripts AdPilot
+    reads. Uses the bot's app registration (CLIENT_ID, CLIENT_SECRET, TENANT_ID)."""
+    zoom_account_id: str | None = None
+    zoom_client_id: str | None = None
+    zoom_client_secret: SecretStr | None = None
+    google_client_id: str | None = None
+    google_client_secret: SecretStr | None = None
+    google_refresh_token: SecretStr | None = None
+    meeting_recap_to: str | None = None
+    """Where meeting recaps go: a chat id such as "teams:19:...@thread.v2"; empty = the
+    dashboard's team chat."""
+
     smtp_host: str | None = None
     """Client emails (weekly reports). Without it, emails wait in the dashboard's outbox."""
     smtp_port: int = 587

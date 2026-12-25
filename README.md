@@ -261,6 +261,15 @@ Additional features (2026-12-25)
   `ant auth login` (or `ADPILOT_ANTHROPIC_API_KEY`) and `ADPILOT_AI_MODE=claude`; test with
   `python -m adpilot.ai.check`. Model `claude-opus-5-5`.
 
+AdPilot as a team member (2026-12-25, see TEAMS.md)
+- [x] Takes tasks in chat like a colleague: confirms, asks when something is missing, does
+  it now or on schedule (reports, goals, monthly budgets, timed budget changes and pauses,
+  negatives, "let me know if ..."), follows up, and reports back; "what's on your plate?"
+  and "stop ..." work too. Works under a name (`ADPILOT_AGENT_NAME`, default Asha), posts a
+  morning plan and an end-of-day note, and says it is an AI if asked.
+- [x] Microsoft Teams bot (`python -m adpilot.teams`, Teams SDK for Python)
+- [x] Tasks from Teams, Zoom and Google Meet meeting transcripts, with a recap in the chat
+
 ## Proof run results (simulated month, rerun 2026-12-21)
 
 Same simulated accounts, goals, brand policies and events for both arms; figures from

@@ -1,0 +1,39 @@
+{
+  "$schema": "https://developer.microsoft.com/json-schemas/teams/v1.20/MicrosoftTeams.schema.json",
+  "manifestVersion": "1.20",
+  "version": "1.0.0",
+  "id": "{{BOT_CLIENT_ID}}",
+  "developer": {
+    "name": "{{YOUR_COMPANY}}",
+    "websiteUrl": "https://{{YOUR_DOMAIN}}",
+    "privacyUrl": "https://{{YOUR_DOMAIN}}/privacy",
+    "termsOfUseUrl": "https://{{YOUR_DOMAIN}}/terms"
+  },
+  "name": { "short": "{{AGENT_NAME}} (AdPilot)", "full": "{{AGENT_NAME}}, AdPilot account executive" },
+  "description": {
+    "short": "AI account executive for Amazon ads",
+    "full": "An AI account executive for Amazon Ads: takes tasks in chat, runs pacing, optimisation, monitoring and reports, and reports back. Says it is an AI when asked."
+  },
+  "icons": { "outline": "outline.png", "color": "color.png" },
+  "accentColor": "#2563EB",
+  "bots": [
+    {
+      "botId": "{{BOT_CLIENT_ID}}",
+      "scopes": ["personal", "team", "groupChat"],
+      "supportsFiles": false,
+      "isNotificationOnly": false,
+      "commandLists": [
+        {
+          "scopes": ["personal", "team", "groupChat"],
+          "commands": [
+            { "title": "what's on your plate?", "description": "Tasks I'm working on for you" },
+            { "title": "link this chat to <brand>", "description": "Make a brand the default here" },
+            { "title": "send me the pacing update every day at 6pm", "description": "A daily report" }
+          ]
+        }
+      ]
+    }
+  ],
+  "permissions": ["identity", "messageTeamMembers"],
+  "validDomains": ["{{YOUR_DOMAIN}}"]
+}

@@ -394,7 +394,53 @@ chat_messages = Table(  # the internal team chat: AdPilot's posts and people's m
     Column("text", Text, nullable=False),
     Column("items", JSONT),  # actions: [{audit_id, line, status}] for one-tap revert
     Column("ref", String),  # dedupe key, e.g. brief:<pid>:<day>, alert:<id>
+    Column("conversation", String),  # null = the in-app team chat; "teams:<id>" etc.
+    Column("task_id", BigInteger),  # the task a message is about, if any
+    Column("delivered_at", DateTime),  # sent to Teams (in-app messages need no delivery)
     UniqueConstraint("ref", name="uq_chat_ref"),
+)
+
+meetings_seen = Table(  # meeting transcripts already turned into tasks
+    "meetings_seen", metadata,
+    Column("id", BigInteger, primary_key=True, autoincrement=True),
+    Column("source", String, nullable=False),  # teams | zoom | meet
+    Column("meeting_id", String, nullable=False),
+    Column("title", String),
+    Column("processed_at", DateTime, nullable=False),
+    Column("tasks", Integer, nullable=False, default=0),
+    UniqueConstraint("source", "meeting_id", name="uq_meeting_seen"),
+)
+
+conversations = Table(  # chats outside the dashboard that AdPilot works in (Teams for now)
+    "conversations", metadata,
+    Column("id", String, primary_key=True),  # "teams:<conversation id>"
+    Column("kind", String, nullable=False),  # personal | group | channel | meeting
+    Column("title", String),
+    Column("profile_id", BigInteger),  # the brand this chat is about, if linked
+    Column("service_url", String),  # Teams: where to send proactive messages
+    Column("daily_notes", Boolean, nullable=False, default=True),  # morning plan / EOD here
+    Column("created_at", DateTime, nullable=False),
+    Column("last_seen_at", DateTime, nullable=False),
+)
+
+tasks = Table(  # what managers asked AdPilot to do, in chat, Teams or a meeting
+    "tasks", metadata,
+    Column("id", BigInteger, primary_key=True, autoincrement=True),
+    Column("profile_id", BigInteger, index=True),  # null = agency-wide or not known yet
+    Column("requested_by", String, nullable=False),  # the manager's name
+    Column("source", String, nullable=False),  # chat | teams | meeting
+    Column("conversation", String),  # where to reply (null = in-app team chat)
+    Column("source_ref", String),  # chat message id, meeting id ...
+    Column("kind", String, nullable=False),  # report | goal | monthly_budget | ...
+    Column("request", JSONT, nullable=False),  # the understood request
+    Column("summary", Text, nullable=False),  # one line, in plain words
+    Column("status", String, nullable=False),  # needs_info|scheduled|active|done|cancelled|failed
+    Column("next_run_at", DateTime, index=True),  # when AdPilot next acts on it
+    Column("ends_at", DateTime),  # a temporary change is undone then
+    Column("state", JSONT),  # what was done, to undo or report on
+    Column("created_at", DateTime, nullable=False),
+    Column("updated_at", DateTime, nullable=False),
+    Column("done_at", DateTime),
 )
 
 preferences = Table(  # standing team preferences AdPilot respects (from undos, notes, learning)
@@ -530,7 +576,10 @@ outbox = Table(  # every client email AdPilot sends or tries to send
     Column("created_by", String, nullable=False),
 )
 
-LATER_COLUMNS = [("fact_target_daily", "top_is", "numeric(7,4)")]
+LATER_COLUMNS = [("fact_target_daily", "top_is", "numeric(7,4)"),
+                 ("chat_messages", "conversation", "varchar"),
+                 ("chat_messages", "task_id", "bigint"),
+                 ("chat_messages", "delivered_at", "timestamp")]
 
 
 def create_all(engine: Engine) -> None:

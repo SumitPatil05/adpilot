@@ -1328,14 +1328,20 @@ def chat_tab(eng, pids, accts, brand):
     chat = TeamChat(eng, get_settings(), api=pipe.api, refresh=pipe.sync_entities)
     names = dict(zip(accts["profile_id"], accts["name"]))
     user = st.session_state.get("user_name") or "Team"
-    st.caption("AdPilot posts here after every change it makes, when an alert opens or "
-               "clears, and with a morning brief. Ask it anything about the accounts.")
+    agent = get_settings().agent_name
+    st.caption(f"{agent} is the AdPilot account executive on these brands. Give {agent} a "
+               "task the way you would a colleague (\"send me Voltra's pacing every evening "
+               "at 6\", \"pause the mixer grinder till Monday\", \"let me know if Mirevo's "
+               "spend crosses ₹40k today\") or ask anything about the accounts. "
+               f"{agent} also posts a morning plan, an end-of-day note, every change made "
+               "and every alert.")
     if not get_settings().ai_enabled:
         st.caption(":material/info: Answers come from AdPilot's built-in analyst, which "
                    "handles common questions. Switch on Claude for open-ended analysis: sign "
                    "in with `ant auth login` (or add an Anthropic API key) and set "
                    "ADPILOT_AI_MODE=claude.")
-    box = st.container(height=560)
+    main, side = st.columns([3, 1])
+    box = main.container(height=560)
     msgs = chat.messages(pids, limit=80)
     action_ids = [i["audit_id"] for m in msgs for i in (m["items"] or [])]
     reverted = chat.reverted_ids(action_ids)
@@ -1344,7 +1350,7 @@ def chat_tab(eng, pids, accts, brand):
             st.info("Nothing yet. AdPilot posts after its next cycle.")
         for m in msgs:
             mine = m["author"].startswith("user:")
-            who = m["author"].removeprefix("user:") if mine else "AdPilot"
+            who = m["author"].removeprefix("user:") if mine else agent
             with st.chat_message("user" if mine else "assistant"):
                 st.caption(f"{who} · {names.get(m['profile_id'], 'All brands')} · "
                            f"{m['at']:%d %b %H:%M}")
@@ -1365,12 +1371,46 @@ def chat_tab(eng, pids, accts, brand):
                                 with right.popover("Don't do this again"):
                                     dont_again(chat, pipe, it["audit_id"], user,
                                                f"{m['id']}-{it['audit_id']}")
-    q = st.chat_input("Ask AdPilot, e.g. 'Why did ACoS go up yesterday?'")
+    from adpilot.assistant.core import Assistant
+    helper = Assistant(eng, get_settings(), api=pipe.api, refresh=pipe.sync_entities)
+    with side:
+        tasks_panel(helper, pipe, pids, names)
+    q = st.chat_input(f"Message {agent}, e.g. 'Send me Kelvora's pacing every day at 6pm'")
     if q:
         pid = pids[0] if brand else None
-        with st.spinner("Looking it up..."):
-            chat.ask(pipe.clock.now(), pid, user, q, brand=brand)
+        with st.spinner(f"{agent} is typing..."):
+            helper.handle(pipe.clock.now(), user, q, profile_id=pid)
         st.rerun()
+
+
+def tasks_panel(helper, pipe, pids, names):
+    """What managers have asked for and what's pending, with a way to stop each."""
+    from adpilot.assistant import when as W
+    st.markdown("**Tasks**")
+    open_ = helper.tasks(("needs_info", "scheduled", "active"), profile_ids=pids)
+    if not open_:
+        st.caption("Nothing pending. Tasks you give in the chat show up here.")
+    now = pipe.clock.now()
+    for t in open_:
+        with st.container(border=True):
+            st.markdown(t["summary"])
+            bits = [f"From {t['requested_by']}"]
+            if t["status"] == "needs_info":
+                bits.append("waiting for your answer")
+            elif t["next_run_at"] and t["kind"] in ("report", "goal"):
+                bits.append("next " + W.when_text(t["next_run_at"], now))
+            elif t["ends_at"]:
+                bits.append("until " + W.when_text(t["ends_at"], now))
+            st.caption(" · ".join(bits))
+            if can_edit() and st.button("Stop", key=f"stop{t['id']}"):
+                helper.handle(now, st.session_state.get("user_name") or "Team",
+                              f"cancel task {t['summary']}", post_question=False)
+                st.rerun()
+    done = helper.tasks(("done",), profile_ids=pids)[-5:]
+    if done:
+        with st.expander(f"Recently done ({len(done)})"):
+            for t in reversed(done):
+                st.caption(f"✓ {t['summary']}")
 
 
 def dont_again(chat, pipe, audit_id: int, user: str, key: str):

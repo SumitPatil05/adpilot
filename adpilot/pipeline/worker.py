@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import logging
 import time
+from datetime import timedelta
 
 import httpx
 
@@ -76,6 +77,16 @@ def main(argv=None, built=None):
         from adpilot.client_reports import run_scheduled
         for m in run_scheduled(pipe.db, now):
             log.info("weekly report for %s: %s", m["profile_id"], m["status"])
+        from adpilot.assistant.core import Assistant
+        helper = Assistant(pipe.db, api=pipe.api, refresh=pipe.sync_entities)
+        helper.run_due(now)
+        if now.minute < 15 or a.advance_hours:  # meeting transcripts: about every hour
+            from adpilot.meetings.sources import configured, poll
+            if configured(helper.s):
+                try:
+                    poll(helper, now, now - timedelta(days=2))
+                except Exception:
+                    log.exception("reading meeting transcripts failed")
         log.info("executed %d, shadow %d, blocked %d, failed %d",
                  *(sum(o.status == s for o in done) for s in ("executed", "shadow", "blocked",
                                                                "failed")))

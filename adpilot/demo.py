@@ -110,8 +110,53 @@ def build(base_db: str, mock_port: int, say=print) -> None:
             "start": (start + timedelta(hours=after)).isoformat()})
         r.raise_for_status()
     say(f"Running AdPilot for {HOURS} simulated hours (one cycle per hour)...")
-    worker.main(["--cycles", str(HOURS), "--advance-hours", "1"], built=(pipe, clock))
+    done = 0
+    for at, act in TEAM_SCRIPT:
+        if at > done:
+            worker.main(["--cycles", str(at - done), "--advance-hours", "1"],
+                        built=(pipe, clock))
+            done = at
+        act(pipe, clock.now())
+    worker.main(["--cycles", str(HOURS - done), "--advance-hours", "1"], built=(pipe, clock))
     say("Demo ready.")
+
+
+def _says(user: str, text: str):
+    """A manager messages AdPilot in the team chat at this point of the demo."""
+    def act(pipe, now):
+        from adpilot.assistant.core import Assistant
+        Assistant(pipe.db, api=pipe.api, refresh=pipe.sync_entities).handle(now, user, text)
+    return act
+
+
+def _meeting(pipe, now):
+    """A Zoom call with Kelvora's account manager; AdPilot reads the transcript after."""
+    from adpilot.assistant.core import Assistant
+    from adpilot.meetings import Meeting, process
+    said = [
+        ("Rohan Mehta", ("Thanks all. Kelvora had a decent week, but the mixer grinder is "
+                         "running low on stock, so let's watch that.")),
+        ("Neha Rao", "Search terms look messy again, lots of used and second hand traffic."),
+        ("Rohan Mehta", ("Asha, please add 'second hand' as a negative for Kelvora. And can "
+                         "you send me Kelvora's wasted spend report tomorrow morning?")),
+        ("Asha", "Sure, I'll take both."),
+        ("Rohan Mehta", ("Also let's push the air fryer, increase budgets on the air fryer "
+                         "by 20% for 2 days.")),
+    ]
+    m = Meeting("zoom", f"demo-{now:%Y%m%d}", "Kelvora weekly sync", now, said)
+    process(Assistant(pipe.db, api=pipe.api, refresh=pipe.sync_entities), m, now)
+
+
+TEAM_SCRIPT = [  # (hours after the start, what happens): the demo's team chat story
+    (10, _says("Priya Shah", "Morning Asha! Send me the pacing update for all brands every "
+                             "day at 6pm")),
+    (11, _says("Priya Shah", "Also, bring ACoS down to 14% please")),
+    (11, _says("Priya Shah", "Mirevo")),
+    (35, _meeting),
+    (59, _says("Priya Shah", "cut Voltra budgets by 10% for 2 days, we're ahead of plan")),
+    (83, _says("Neha Rao", "hey, are you a bot?")),
+    (84, _says("Neha Rao", "what's on your plate?")),
+]
 
 
 PACE_FACTORS = {"Voltra": 0.85, "Kelvora Kitchen": 1.0, "Mirevo Grooming": 1.25}
