@@ -15,6 +15,7 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 
 import altair as alt
+import httpx
 import pandas as pd
 import streamlit as st
 from sqlalchemy import and_, func, select
@@ -633,12 +634,14 @@ def page_sbsd():
         with cols[i].container(border=True):
             st.markdown(f"#### {label}")
             sp, sa, o, n = g.spend.sum(), g.sales.sum(), g.orders.sum(), g.ntb_orders.sum()
-            a, b, c, d = st.columns(4)
+            a, b = st.columns(2)
             a.metric("Spend", _lakh(sp))
             b.metric("Ad sales", _lakh(sa))
+            c, d = st.columns(2)
             c.metric("ACoS", f"{sp / sa:.1%}" if sa else "–")
-            d.metric("New to brand", f"{n / o:.0%}" if o else "–",
-                     help="Share of orders from shoppers new to the brand")
+            d.metric("New-to-brand orders", f"{n / o:.0%}" if o else "–",
+                     help="Share of orders from shoppers buying from the brand for the "
+                          "first time in 12 months")
     e = S.entities
     with v.eng.connect() as cx:
         ents = pd.read_sql(select(e.c.entity_type, e.c.entity_id, e.c.campaign_id, e.c.name,
@@ -1421,8 +1424,11 @@ def impact_tab(eng, pids, accts, today):
     # when the demo is reopened with a freshly started mock
     with eng.connect() as cx:
         last = cx.execute(select(func.max(S.stream_hourly.c.hour))).scalar()
-    now = max(amazon().clock.now(), last + timedelta(hours=1)) if last else \
-        amazon().clock.now()
+    try:
+        api_now = amazon().clock.now()
+    except httpx.HTTPError:  # API unreachable (e.g. the mock is stopped): use the data
+        api_now = last + timedelta(hours=1) if last else datetime.now()
+    now = max(api_now, last + timedelta(hours=1)) if last else api_now
     week_end = st.date_input("Week ending", today - timedelta(days=1), key="impact_week")
     for pid in pids:
         rep = weekly_report(eng, pid, week_end, now)

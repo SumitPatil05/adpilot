@@ -247,7 +247,7 @@ After the build order (features from the Skai, Pacvue and Hector comparison)
 
 Additional features (2026-12-25)
 - [x] Sign-in with roles: agency admin, analyst, brand viewer (sees only their own brands,
-  read-only). Create the first admin with `python -m adpilot.auth add --role admin you@agency.in`;
+  read-only). Create the first admin with `python -m adpilot.auth add --role admin --email you@agency.in`;
   more users on Settings > Users. Until a user exists, the old shared password applies.
 - [x] Weekly client report, sent automatically: PDF and Excel to each brand's own contact
   list only (Reports page), daily cap `ADPILOT_EMAIL_DAILY_CAP`, stopped by the kill switch,

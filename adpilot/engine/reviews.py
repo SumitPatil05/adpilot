@@ -42,6 +42,7 @@ MIN_EXPECTED = 20.0  # units expected over the recent days before a drop can be 
 DROP = 0.6  # observed below 60% of expected ...
 P_VALUE = 0.001  # ... and under a 0.1% chance of being bad luck
 CLICKS_HELD = 0.7  # ad clicks at least 70% of usual: shoppers still come
+RECOVERED = 0.8  # an open alert stays until sales are back above 80% of expected
 TOPIC_IMPACT = -0.2  # a negative topic that costs at least 0.2 stars
 
 
@@ -68,8 +69,21 @@ def _daily(ctx: Context, table, value) -> pd.DataFrame:
             columns=["date", "sku", "v"])
 
 
+def _open_slumps(ctx: Context) -> set[str]:
+    a = S.monitor_alerts
+    with ctx.db.connect() as cx:
+        return set(cx.execute(select(a.c.scope_id).where(and_(
+            a.c.profile_id == ctx.p.profile_id, a.c.kind == "conversion_slump",
+            a.c.resolved_at.is_(None)))).scalars())
+
+
 def slumps(ctx: Context) -> list[dict]:
-    """Products selling far below normal while their ads still get clicks."""
+    """Products selling far below normal while their ads still get clicks.
+
+    Opening an alert takes strong evidence. Once open, it stays until sales recover:
+    AdPilot trims the product's bids as its ACoS rises, so its clicks fall, and that must
+    not make the problem look solved."""
+    still_open = _open_slumps(ctx)
     units = _daily(ctx, S.sales_daily, S.sales_daily.c.units)
     if not len(units):
         return []
@@ -93,10 +107,15 @@ def slumps(ctx: Context) -> list[dict]:
                        if others["base_rate"].sum() else 1.0)
         expected = r["base_rate"] * RECENT_DAYS * brand_ratio
         observed = float(r[True])
-        if expected < MIN_EXPECTED or observed >= DROP * expected:
+        p = _p_low(observed, expected) if expected else 1.0
+        if sku in still_open:
+            if expected and observed < RECOVERED * expected:
+                out.append({"sku": sku, "observed": int(observed),
+                            "expected": round(expected, 1),
+                            "ratio": round(observed / expected, 2), "p": p,
+                            "clicks_vs_usual": None})
             continue
-        p = _p_low(observed, expected)
-        if p >= P_VALUE:
+        if expected < MIN_EXPECTED or observed >= DROP * expected or p >= P_VALUE:
             continue
         held = None
         if len(c) and sku in c.index and True in c and False in c:
