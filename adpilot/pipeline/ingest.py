@@ -618,6 +618,41 @@ class Pipeline:
                          "featured_price": off["price"] if off else None})
         return self._upsert(S.listing_status, rows, ["profile_id", "observed_at", "sku"]), 0
 
+    # Amazon offers the Customer Feedback API in these marketplaces only (not India yet)
+    REVIEW_MARKETPLACES = frozenset({"ATVPDKIKX0DER", "A1F83G8C2ARO7P", "A13V1IB3VIYZZH", "APJ6JRA9NG5V4",
+                           "A1PA6795UKMFR9", "A1RKKUPIHCS9HS", "A1VC38T7YXB528"})
+
+    def pull_reviews(self, account: dict):
+        """Review topics per advertised ASIN, at most once a day (Amazon refreshes weekly)."""
+        token = self._sp_token(account)
+        mkt = account.get("marketplace_id") or "A21TJRUUN4KGV"
+        if not token or (self.s.amazon_mode != "mock" and mkt not in self.REVIEW_MARKETPLACES):
+            return 0, 0
+        t = S.review_topics
+        with self.db.connect() as cx:
+            last = cx.execute(select(func.max(t.c.pulled_at)).where(
+                t.c.profile_id == account["profile_id"])).scalar()
+            asins = [r[0] for r in cx.execute(select(S.listing_status.c.asin).where(
+                S.listing_status.c.profile_id == account["profile_id"],
+                S.listing_status.c.asin.is_not(None)).distinct())]
+        if last and self.clock_now - last < timedelta(hours=24):
+            return 0, 0
+        rows = []
+        for asin in asins:
+            r = self.api.review_topics(token, asin, mkt)
+            week = date.fromisoformat((r.get("dateRange") or {}).get("startDate")
+                                      or self.clock_now.date().isoformat())
+            for sentiment, key in (("positive", "positiveTopics"), ("negative",
+                                                                    "negativeTopics")):
+                for x in (r.get("topics") or {}).get(key, []):
+                    m = x.get("metrics") or {}
+                    rows.append({"profile_id": account["profile_id"], "asin": asin,
+                                 "week": week, "topic": x["topic"], "sentiment": sentiment,
+                                 "mentions_pct": m.get("occurrencePercentage"),
+                                 "star_impact": m.get("starRatingImpact"),
+                                 "pulled_at": self.clock_now})
+        return self._upsert(t, rows, ["profile_id", "asin", "week", "topic"]), 0
+
     SQP_WEEKS = 8  # weeks of Search Query Performance kept filled
 
     def pull_search_queries(self, account: dict):
@@ -716,6 +751,7 @@ class Pipeline:
             self._run(pid, "inventory", None, lambda a=a: self.pull_inventory(a))
             self._run(pid, "listings", None, lambda a=a: self.pull_listings(a))
             self._run(pid, "search_queries", None, lambda a=a: self.pull_search_queries(a))
+            self._run(pid, "reviews", None, lambda a=a: self.pull_reviews(a))
         alerts = self.health_check()
         self._now = None
         return {"at": today.isoformat(), "alerts_open": alerts}

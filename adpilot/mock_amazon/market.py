@@ -68,6 +68,14 @@ def _sig(x):
     return 1.0 / (1.0 + np.exp(-x))
 
 
+BASE_TOPICS = {  # positive and negative review topics every product has
+    "positive": [("good value for money", 18.0, 0.21), ("easy to use", 12.0, 0.15),
+                 ("good build quality", 9.0, 0.12)],
+    "negative": [("delivery packaging damaged", 3.0, -0.05),
+                 ("stopped working after a month", 2.5, -0.09)],
+}
+
+
 class Market:
     def __init__(self, world: World, seed: int = 7, history_days: int = HISTORY_DAYS):
         self.world = world
@@ -376,6 +384,31 @@ class Market:
             return sc.params.get("factor", BUY_BOX_LOST_SHARE)
         return 1.0
 
+    def sku_cvr_factor(self, sku: str, t: datetime | None = None) -> float:
+        """A product-level conversion drop (e.g. a wave of bad reviews) hits organic
+        shoppers too, not only ad clicks."""
+        t = t or self.now
+        f = 1.0
+        for sc in self.scenarios.values():
+            if sc.name == "cvr_crash" and sc.active(t) and sc.params.get("sku") == sku:
+                f *= sc.params.get("factor", 0.25)
+        return f
+
+    def review_topics(self, asin: str, t: datetime | None = None) -> dict:
+        """Customer Feedback API view: review topics for an ASIN, refreshed weekly."""
+        t = t or self.now
+        week = t - timedelta(days=t.weekday())
+        sku = next((p.sku for b in self.world.brands.values() for p in b.products.values()
+                    if p.asin == asin), None)
+        neg = [list(x) for x in BASE_TOPICS["negative"]]
+        for sc in self.scenarios.values():
+            if sc.name == "cvr_crash" and sc.params.get("sku") == sku and \
+                    sc.params.get("review_topic") and sc.start and sc.start <= week + \
+                    timedelta(days=7) and (sc.end is None or sc.end > week - timedelta(days=28)):
+                neg.insert(0, [sc.params["review_topic"], 24.0, -0.45])
+        return {"positive": [list(x) for x in BASE_TOPICS["positive"]], "negative": neg,
+                "week": week.date().isoformat()}
+
     def _scenario_effects(self, t: datetime):
         """Per-query multipliers for traffic, CVR and competitor bids from active scenarios."""
         qs = self.world.queries
@@ -451,7 +484,7 @@ class Market:
                 if p.stock <= 0 or issue == "listing_suppressed":
                     org = 0
                 else:
-                    share = self.buy_box_share(p.sku, t)
+                    share = self.buy_box_share(p.sku, t) * self.sku_cvr_factor(p.sku, t)
                     org = int(self.rng.poisson(p.base_organic_units * traffic * cvr_mult
                                                * HOUR_WEIGHTS[t.hour] * share))
                 ads = int(ad_units.get(p.sku, 0)) + int((extra_units or {}).get(p.sku, 0))

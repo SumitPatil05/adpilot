@@ -1079,6 +1079,25 @@ def create_app(**kwargs) -> FastAPI:
                                         "reportOptions": r["spec"]["reportOptions"]},
                 "dataByAsin": r["data"]}
 
+    # ------------------------------------------------ Customer Feedback API
+    @app.get("/customerFeedback/2024-06-01/items/{asin}/reviews/topics")
+    def review_topics(asin: str, request: Request, marketplaceId: str,
+                      sortBy: str = "MENTIONS"):
+        sp_auth(request)
+        with st.lock:
+            r = st.market.review_topics(asin)
+
+        def topic(name, pct, impact):
+            return {"topic": name, "metrics": {
+                "numberOfMentions": int(pct * 10), "occurrencePercentage": pct,
+                "starRatingImpact": impact}, "reviewSnippets": []}
+        key = (lambda x: -x[1]) if sortBy == "MENTIONS" else (lambda x: x[2])
+        return {"asin": asin, "marketplaceId": marketplaceId,
+                "dateRange": {"startDate": r["week"]},
+                "topics": {"positiveTopics": [topic(*x) for x in sorted(r["positive"], key=key)],
+                           "negativeTopics": [topic(*x) for x in sorted(r["negative"],
+                                                                         key=key)]}}
+
     @app.get("/_mock/state")
     def state():
         m = st.market

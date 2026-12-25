@@ -466,6 +466,18 @@ fact_sbsd_daily = Table(  # Sponsored Brands and Display, per keyword/target per
     Column("pulled_at", DateTime, nullable=False),
 )
 
+review_topics = Table(  # Customer Feedback API: review topics per ASIN, weekly
+    "review_topics", metadata,
+    Column("profile_id", BigInteger, primary_key=True),
+    Column("asin", String, primary_key=True),
+    Column("week", Date, primary_key=True),
+    Column("topic", String, primary_key=True),
+    Column("sentiment", String, nullable=False),  # positive | negative
+    Column("mentions_pct", Float),  # share of reviews that mention it
+    Column("star_impact", Float),  # Amazon's estimate of its effect on the star rating
+    Column("pulled_at", DateTime, nullable=False),
+)
+
 users = Table(  # people who sign in to the dashboard
     "users", metadata,
     Column("id", BigInteger, primary_key=True, autoincrement=True),

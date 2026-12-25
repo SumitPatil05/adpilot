@@ -452,6 +452,15 @@ class AmazonAdsClient:
                 out[req["asin"]] = offer
         return out
 
+    def review_topics(self, sp_refresh_token: str, asin: str, marketplace_id: str
+                      ) -> dict:
+        """Customer Feedback API getItemReviewTopics: the most mentioned positive and
+        negative review topics for an ASIN (weekly data; not offered for Amazon.in)."""
+        return self._request(
+            "GET", f"{self._sp_base()}/customerFeedback/2024-06-01/items/{asin}/reviews/topics",
+            sp_refresh_token=sp_refresh_token,
+            params={"marketplaceId": marketplace_id, "sortBy": "MENTIONS"}).json()
+
 
 class SqsStreamConsumer:
     """Reads Marketing Stream from the Amazon SQS queue the subscriptions deliver to.

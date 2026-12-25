@@ -40,6 +40,10 @@ HOURS = 6 * 24 + 10  # six days, ending at 10 am: the 9 am brief is in the chat
 EVENTS = [  # (hours after the start, scenario)
     (HOURS - 7, {"id": "demo-oos", "name": "stock_out", "params": {"sku": "KEL-MG1"}}),
     (HOURS - 3, {"id": "demo-bb", "name": "buy_box_lost", "params": {"sku": "VOL-SW1"}}),
+    # from day 2 Mirevo's hair dryer converts far worse: a wave of bad reviews
+    (24, {"id": "demo-reviews", "name": "cvr_crash", "params": {
+        "profile_id": 3_100_000_003, "sku": "MIR-HD1", "factor": 0.4,
+        "review_topic": "overheats and smells of burning"}}),
 ]
 ROOT = Path(__file__).resolve().parent.parent
 

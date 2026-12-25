@@ -13,10 +13,12 @@ from adpilot.engine.goals import load_account_policies
 from adpilot.engine.monitors import MODULE as MONITOR
 from adpilot.engine.monitors import MONITORS, sync_alerts
 from adpilot.engine.optimise import OPTIMISERS, Context
+from adpilot.engine.reviews import watch_product_conversion
 from adpilot.engine.sbsd import optimise_sbsd
 from adpilot.engine.targeting import TARGETING
 
-ALL_MODULES = OPTIMISERS + (optimise_sbsd,) + TARGETING + MONITORS
+ALL_MODULES = OPTIMISERS + (optimise_sbsd,) + TARGETING + MONITORS + (
+    watch_product_conversion,)
 
 
 def run_engine(db: Engine, now: datetime, global_limits: HardLimits | None = None,
@@ -35,7 +37,8 @@ def run_engine(db: Engine, now: datetime, global_limits: HardLimits | None = Non
         ctx.made = made
         mine: list[DS.Decision] = []
         for fn in modules:
-            if policy.limits.kill_switch and fn not in MONITORS:
+            if policy.limits.kill_switch and fn not in MONITORS and \
+                    fn is not watch_product_conversion:
                 continue  # kill switch: monitors still raise alerts, nothing else runs
             for d in fn(ctx):
                 d.explanation = d.explanation or template(d)
