@@ -51,14 +51,70 @@ def _password_gate() -> None:
     st.stop()
 
 
-_password_gate()
-
-
 @st.cache_resource
 def engine():
     e = S.make_engine(get_settings().database_url)
     S.create_all(e)
     return e
+
+
+USER = None  # the signed-in user (adpilot.auth.User), or None when sign-in is off
+
+
+def _sign_in(eng) -> None:
+    """Email and password sign-in once any user exists; else the old shared password."""
+    global USER
+    from adpilot import auth
+    if not auth.any_users(eng):
+        USER = None
+        _password_gate()
+        return
+    uid = st.session_state.get("user_id")
+    out = st.session_state.get("signed_out")
+    USER = auth.get_user(eng, uid) if uid else None if out else auth.user_from_token(
+        eng, st.context.cookies.get(COOKIE))  # a page refresh keeps you signed in
+    if USER and not uid:
+        st.session_state["user_id"] = USER.id
+    if USER and st.session_state.pop("set_cookie", False):
+        _cookie(auth.session_token(USER), auth.SESSION_HOURS * 3600)
+    if USER:
+        st.session_state["user_name"] = USER.name
+        return
+    if out:
+        _cookie("", 0)  # the flag stays for this browser tab, so the old cookie is ignored
+    box = st.empty()
+    with box.container():
+        st.title("Sign in to AdPilot")
+        with st.form("signin"):
+            email = st.text_input("Email")
+            pw = st.text_input("Password", type="password")
+            go = st.form_submit_button("Sign in", type="primary")
+        if go:
+            u = auth.authenticate(eng, email, pw)
+            if u:
+                st.session_state["user_id"] = u.id
+                st.session_state["set_cookie"] = True
+                st.session_state.pop("signed_out", None)
+                box.empty()
+                st.rerun()
+            st.error("That email and password don't match an account.")
+    st.stop()
+
+
+COOKIE = "adpilot_session"
+
+
+def _cookie(value: str, max_age: int) -> None:
+    """Set (or with max_age 0, clear) the sign-in cookie in the browser."""
+    import streamlit.components.v1 as components
+    secure = "; Secure" if st.context.url.startswith("https") else ""
+    components.html(f"<script>window.parent.document.cookie = '{COOKIE}={value}; path=/; "
+                    f"max-age={max_age}; SameSite=Strict{secure}';</script>", height=0)
+
+
+def can_edit() -> bool:
+    """Viewers (a brand's own people) can look but not change anything."""
+    return USER is None or USER.can_edit
 
 
 def latest_day(eng) -> date:
@@ -249,9 +305,11 @@ class View:
 
 def sidebar(eng, accts, today) -> View:
     with st.sidebar:
+        if USER is not None:
+            accts = accts[[USER.sees(p) for p in accts["profile_id"]]]
         names = accts["name"].tolist()
-        pick = st.selectbox("Brand", ["All brands"] + names,
-                            help="All brands is the agency view")
+        opts = names if len(names) == 1 else ["All brands"] + names
+        pick = st.selectbox("Brand", opts, help="All brands is the agency view")
         brand = None if pick == "All brands" else pick
         pids = (accts["profile_id"] if brand is None
                 else accts.loc[accts["name"] == brand, "profile_id"]).tolist()
@@ -269,7 +327,15 @@ def sidebar(eng, accts, today) -> View:
             start, end = last - timedelta(days=n[preset] - 1), last
         periods = A.compare_periods(start, end)
         compare = st.radio("Compare with", list(periods), horizontal=True)
-        st.text_input("Your name (for the team chat)", key="user_name", value="Team")
+        if USER is None:
+            st.text_input("Your name (for the team chat)", key="user_name", value="Team")
+        else:
+            from adpilot.auth import ROLE_LABELS
+            st.caption(f"Signed in as **{USER.name}** · {ROLE_LABELS[USER.role]}")
+            if st.button("Sign out", key="signout"):
+                st.session_state.pop("user_id", None)
+                st.session_state["signed_out"] = True
+                st.rerun()
         st.caption("Ranges end with the last complete day. Amazon conversions take up to "
                    "3 days to settle, so the latest days' sales still rise.")
     return View(eng, accts, pids, brand, start, end, compare, periods[compare], today)
@@ -949,6 +1015,64 @@ def page_bulk():
     bulk_tab(V.eng, V.pids, V.accts)
 
 
+def page_users():
+    from adpilot import auth
+    v = V
+    st.title("Users")
+    st.caption("Who can sign in. Admins and analysts work across every brand; a brand viewer "
+               "sees only their own brands and can't change anything. Sign-in turns on as soon "
+               "as the first user is added, so add yourself as an admin first.")
+    users = auth.list_users(v.eng)
+    names = dict(zip(v.accts["profile_id"], v.accts["name"]))
+    if users:
+        df = pd.DataFrame([{
+            "Email": u["email"], "Name": u["name"], "Role": auth.ROLE_LABELS[u["role"]],
+            "Brands": "All" if u["profile_ids"] is None else ", ".join(
+                names.get(p, str(p)) for p in u["profile_ids"]),
+            "Active": u["active"], "Last sign-in": u["last_login"]} for u in users])
+        st.dataframe(df, hide_index=True, use_container_width=True)
+    with st.expander("Add a user", expanded=not users), \
+            st.form("add_user", clear_on_submit=True):
+            c1, c2 = st.columns(2)
+            email = c1.text_input("Email")
+            name = c2.text_input("Name")
+            role = c1.selectbox("Role", auth.ROLES, index=0 if not users else 1,
+                                format_func=auth.ROLE_LABELS.get)
+            brands = c2.multiselect("Brands (brand viewers only)", list(names),
+                                    format_func=names.get)
+            pw = st.text_input(f"Password (at least {auth.MIN_PASSWORD} characters)",
+                               type="password")
+            if st.form_submit_button("Add user", type="primary"):
+                try:
+                    u = auth.add_user(v.eng, email, name, role, pw, brands)
+                except ValueError as e:
+                    st.error(str(e))
+                else:
+                    if USER is None:  # the first account: sign them straight in
+                        st.session_state["user_id"] = u.id
+                    st.success(f"Added {u.email}.")
+                    st.rerun()
+    if users:
+        with st.expander("Turn a user off or reset a password"):
+            pick = st.selectbox("User", [u["id"] for u in users],
+                                format_func={u["id"]: u["email"] for u in users}.get)
+            c1, c2 = st.columns(2)
+            cur = next(u for u in users if u["id"] == pick)
+            if c1.button("Turn on" if not cur["active"] else "Turn off", key="u_toggle"):
+                try:
+                    auth.set_active(v.eng, pick, not cur["active"])
+                    st.rerun()
+                except ValueError as e:
+                    st.error(str(e))
+            new = c2.text_input("New password", type="password", key="u_pw")
+            if c2.button("Set password", key="u_setpw", disabled=not new):
+                try:
+                    auth.set_password(v.eng, pick, new)
+                    st.success("Password changed.")
+                except ValueError as e:
+                    st.error(str(e))
+
+
 def page_costs():
     st.title("Cost sheet")
     cost_sheet(V.eng, V.pids, V.accts)
@@ -972,6 +1096,7 @@ PAGES = [  # (sidebar section, page, url path, title, Material icon)
     ("Settings", page_preferences, "preferences", "Preferences", "thumbs_up_down"),
     ("Settings", page_bulk, "bulk", "Bulk edit", "edit_note"),
     ("Settings", page_costs, "costs", "Cost sheet", "payments"),
+    ("Settings", page_users, "users", "Users", "group"),
 ]
 
 
@@ -980,6 +1105,7 @@ def main():
     st.markdown(CSS, unsafe_allow_html=True)
     st.logo(str(Path(__file__).with_name("logo.svg")), size="large")
     eng = engine()
+    _sign_in(eng)
     accts = A.accounts(eng)
     if not len(accts):
         st.info("No accounts yet. Run the pipeline setup first: "
@@ -987,6 +1113,10 @@ def main():
         return
     sections: dict[str, list] = {}
     for section, fn, path, title, icon in PAGES:
+        if section == "Settings" and not can_edit():
+            continue  # brand viewers: read-only
+        if path == "users" and USER is not None and not USER.is_admin:
+            continue
         sections.setdefault(section, []).append(st.Page(
             fn, title=title, icon=f":material/{icon}:", default=path == "",
             **({"url_path": path} if path else {})))
@@ -1038,11 +1168,11 @@ def chat_tab(eng, pids, accts, brand):
                             done = it["audit_id"] in reverted
                             left.markdown(("~~" + it["line"] + "~~ (reverted)") if done
                                           else it["line"])
-                            if it["status"] == "executed" and not done and right.button(
+                            if it["status"] == "executed" and not done and can_edit() and right.button(
                                     "Revert", key=f"rv{m['id']}-{it['audit_id']}"):
                                 chat.revert(pipe.clock.now(), it["audit_id"], user)
                                 st.rerun()
-                            if done:
+                            if done and can_edit():
                                 with right.popover("Don't do this again"):
                                     dont_again(chat, pipe, it["audit_id"], user,
                                                f"{m['id']}-{it['audit_id']}")

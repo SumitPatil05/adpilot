@@ -63,8 +63,10 @@ in `demo.env` and run `docker compose up -d`.
 
 ## Notes
 
-- The password is checked by the dashboard over HTTPS. It is one shared password, fine
-  for prospects; real customers need proper sign-in and roles first.
+- The shared password is checked by the dashboard over HTTPS, fine for prospects. For
+  per-person sign-in, set `ADPILOT_ADMIN_EMAIL` and `ADPILOT_ADMIN_PASSWORD` in `demo.env`,
+  sign in as that admin and add people on the Users page: agency admins, analysts, and
+  brand viewers who see only their own brand, read-only.
 - The server holds no secrets beyond that password. When real Amazon access comes, the
   live connection runs in its own setup (`python -m adpilot.connect`), not this demo.
 - A Lightsail snapshot is not needed: everything rebuilds from the repository.

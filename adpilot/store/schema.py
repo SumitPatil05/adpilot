@@ -452,6 +452,19 @@ def make_engine(url: str) -> Engine:
 
 
 # columns added after a table first shipped: create_all does not add them to old databases
+users = Table(  # people who sign in to the dashboard
+    "users", metadata,
+    Column("id", BigInteger, primary_key=True, autoincrement=True),
+    Column("email", String, nullable=False, unique=True),
+    Column("name", String, nullable=False),
+    Column("role", String, nullable=False),  # admin | analyst | viewer
+    Column("profile_ids", JSON),  # viewer: the brands they may see; None = every brand
+    Column("password_hash", String, nullable=False),
+    Column("active", Boolean, nullable=False, default=True),
+    Column("created_at", DateTime, nullable=False),
+    Column("last_login", DateTime),
+)
+
 LATER_COLUMNS = [("fact_target_daily", "top_is", "numeric(7,4)")]
 
 

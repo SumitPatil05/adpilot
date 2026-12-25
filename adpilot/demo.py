@@ -99,6 +99,7 @@ def build(base_db: str, mock_port: int, say=print) -> None:
     seed_demo_goals(pipe.db)
     start = clock.now()
     seed_demo_pacing(pipe.db, start)
+    seed_demo_users(pipe.db)
     for after, sc in [*EVENTS, *_brand_attack(pipe.db)]:
         r = pipe.api.http.post("/_mock/scenarios", json=sc | {
             "start": (start + timedelta(hours=after)).isoformat()})
@@ -124,6 +125,18 @@ def _brand_attack(db) -> list:
     return [(48, {"id": "demo-brand", "name": "bid_war",
                   "params": {"profile_id": pid, "queries": terms, "factor": 2.6}})] if terms \
         else []
+
+
+def seed_demo_users(db) -> None:
+    """Hosted demo: an admin from ADPILOT_ADMIN_EMAIL / ADPILOT_ADMIN_PASSWORD, so sign-in
+    survives the demo rebuilding its database. Without them the shared password applies."""
+    import os
+
+    from adpilot import auth
+    email, pw = os.getenv("ADPILOT_ADMIN_EMAIL"), os.getenv("ADPILOT_ADMIN_PASSWORD")
+    if email and pw and not auth.any_users(db):
+        auth.add_user(db, email, "Admin", "admin", pw)
+        print(f"Sign-in on: admin {email}", flush=True)
 
 
 def seed_demo_pacing(db, start) -> None:
