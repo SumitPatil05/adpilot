@@ -100,6 +100,7 @@ def build(base_db: str, mock_port: int, say=print) -> None:
     start = clock.now()
     seed_demo_pacing(pipe.db, start)
     seed_demo_users(pipe.db)
+    seed_demo_contacts(pipe.db, start)
     for after, sc in [*EVENTS, *_brand_attack(pipe.db)]:
         r = pipe.api.http.post("/_mock/scenarios", json=sc | {
             "start": (start + timedelta(hours=after)).isoformat()})
@@ -125,6 +126,21 @@ def _brand_attack(db) -> list:
     return [(48, {"id": "demo-brand", "name": "bid_war",
                   "params": {"profile_id": pid, "queries": terms, "factor": 2.6}})] if terms \
         else []
+
+
+def seed_demo_contacts(db, start) -> None:
+    """Fictional client contacts (reserved .example domains) and a weekly report that falls
+    on the demo's fourth day, so the outbox has one to show."""
+    from adpilot import analytics as A
+    from adpilot import client_reports as C
+    day = (start + timedelta(days=3)).weekday()
+    people = {"Voltra": [("ravi@voltra.example", "Ravi"), ("meera@voltra.example", "Meera")],
+              "Kelvora Kitchen": [("anil@kelvora.example", "Anil")],
+              "Mirevo Grooming": [("sana@mirevo.example", "Sana")]}
+    for pid, name in zip(A.accounts(db)["profile_id"], A.accounts(db)["name"]):
+        for email, who in people.get(name, []):
+            C.add_contact(db, int(pid), email, who, by="demo", now=start)
+        C.set_schedule(db, int(pid), True, weekday=day, hour=9, by="demo", now=start)
 
 
 def seed_demo_users(db) -> None:

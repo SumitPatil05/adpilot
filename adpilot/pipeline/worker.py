@@ -73,6 +73,9 @@ def main(argv=None, built=None):
         acted = sum(d.status == "proposed" for d in ds)
         done = Executor(pipe.db, pipe.api, refresh=pipe.sync_entities).execute_open(now)
         TeamChat(pipe.db, api=pipe.api).after_cycle(now, done)
+        from adpilot.client_reports import run_scheduled
+        for m in run_scheduled(pipe.db, now):
+            log.info("weekly report for %s: %s", m["profile_id"], m["status"])
         log.info("executed %d, shadow %d, blocked %d, failed %d",
                  *(sum(o.status == s for o in done) for s in ("executed", "shadow", "blocked",
                                                                "failed")))

@@ -161,7 +161,7 @@ def to_xlsx(r: dict) -> bytes:
             w = xw.sheets[name]
             for j, col in enumerate(out.columns, start=1):
                 w.column_dimensions[get_column_letter(j)].width = max(12, min(
-                    48, int(out[col].astype(str).str.len().quantile(0.9) or 0) + 2,
+                    48, int(out[col].map(lambda x: len(str(x))).quantile(0.9)) + 2,
                     ) if col not in ("Campaign", "Search term", "Change") else 40)
                 w.cell(1, j).font, w.cell(1, j).fill = Font(bold=True, color="FFFFFF"), head
                 fmt_ = {"Spend": "#,##0", "Ad sales": "#,##0", "Total sales": "#,##0",

@@ -88,6 +88,15 @@ class Settings(BaseSettings):
     ai_model: str = "claude-opus-5-5"
     ai_chat_model: str = "claude-sonnet-5-5"
 
+    smtp_host: str | None = None
+    """Client emails (weekly reports). Without it, emails wait in the dashboard's outbox."""
+    smtp_port: int = 587
+    smtp_user: str | None = None
+    smtp_password: SecretStr | None = None
+    email_from: str = "AdPilot <reports@adpilot.local>"
+    email_daily_cap: int = 10
+    """Most client emails per brand per day, whatever the schedule asks for."""
+
     database_url: str = "postgresql+psycopg://adpilot:adpilot@127.0.0.1:5432/adpilot"
 
     limits: HardLimits = Field(default_factory=HardLimits)

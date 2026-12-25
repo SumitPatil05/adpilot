@@ -779,6 +779,73 @@ def page_reports():
                 "Excel report", xlsx, f"{stem}.xlsx",
                 "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                 icon=":material/table_view:", key=f"xlsx{pid}")
+    weekly_emails(v, names)
+
+
+def weekly_emails(v: View, names: dict):
+    from adpilot import client_reports as C
+    st.subheader("Weekly email to the client")
+    st.caption("AdPilot emails each brand's report every week: the summary in the email, "
+               "the PDF and Excel attached. It only ever writes to the contacts listed here, "
+               f"at most {get_settings().email_daily_cap} emails per brand a day, and the "
+               "brand's kill switch holds emails too. Every email is logged below.")
+    if not get_settings().smtp_host:
+        st.info("No mail server is set up yet (ADPILOT_SMTP_HOST), so emails are prepared "
+                "and kept in the outbox instead of being sent.")
+    user = st.session_state.get("user_name") or "Team"
+    edit = can_edit()
+    for pid in v.pids:
+        with st.container(border=True):
+            st.markdown(f"#### {names[pid]}")
+            sch = C.schedule(v.eng, pid)
+            c1, c2, c3 = st.columns([2, 2, 1])
+            on = c1.toggle("Send every week", sch.enabled, key=f"wk_on{pid}", disabled=not edit)
+            day = c2.selectbox("Day", range(7), sch.weekday, format_func=C.WEEKDAYS.__getitem__,
+                               key=f"wk_day{pid}", disabled=not edit)
+            hour = c3.number_input("Hour", 0, 23, sch.hour, key=f"wk_hr{pid}",
+                                   disabled=not edit)
+            if edit and (on, day, hour) != (sch.enabled, sch.weekday, sch.hour):
+                C.set_schedule(v.eng, pid, on, day, int(hour), by=user)
+                st.rerun()
+            people = C.contacts(v.eng, pid)
+            st.markdown("**Contacts:** " + (", ".join(
+                f"{c['name']} <{c['email']}>" if c["name"] else c["email"] for c in people)
+                or "none yet, so nothing is sent."))
+            if edit:
+                a1, a2, a3, a4 = st.columns([3, 2, 1, 1], vertical_alignment="bottom")
+                em = a1.text_input("Email", key=f"ct_em{pid}", placeholder="name@brand.in")
+                nm = a2.text_input("Name (optional)", key=f"ct_nm{pid}")
+                if a3.button("Add", key=f"ct_add{pid}", disabled=not em):
+                    try:
+                        C.add_contact(v.eng, pid, em, nm, by=user)
+                        st.rerun()
+                    except ValueError as e:
+                        st.error(str(e))
+                if people and a4.button("Send now", key=f"wk_now{pid}", type="primary"):
+                    with st.spinner("Preparing and sending..."):
+                        row = C.send_report(v.eng, pid, amazon().clock.now(), by=f"user:{user}")
+                    st.toast(f"Report {row['status']}." if row else "No contacts to send to.")
+                    st.rerun()
+                if people:
+                    with st.popover("Remove a contact"):
+                        gone = st.selectbox("Contact", [c["email"] for c in people],
+                                            key=f"ct_rm{pid}")
+                        if st.button("Remove", key=f"ct_rmb{pid}"):
+                            C.remove_contact(v.eng, pid, gone)
+                            st.rerun()
+    box = C.outbox(v.eng, v.pids, limit=30)
+    if box:
+        st.markdown("**Outbox**")
+        st.dataframe(pd.DataFrame([{
+            "When": b["created_at"], "Brand": names.get(b["profile_id"]),
+            "To": ", ".join(b["recipients"]), "Subject": b["subject"],
+            "Status": b["status"], "Note": b["error"] or "",
+            "By": b["created_by"].removeprefix("user:")} for b in box]),
+            hide_index=True, use_container_width=True)
+        with st.expander("Read the latest email"):
+            st.markdown(f"**{box[0]['subject']}**  \nTo: {', '.join(box[0]['recipients'])}  \n"
+                        f"Attached: {', '.join(box[0]['attachments'] or [])}")
+            st.text(box[0]["body"])
 
 
 def _now(v: View) -> datetime:

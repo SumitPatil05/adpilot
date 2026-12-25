@@ -465,6 +465,45 @@ users = Table(  # people who sign in to the dashboard
     Column("last_login", DateTime),
 )
 
+client_contacts = Table(  # who at each brand may receive AdPilot's emails
+    "client_contacts", metadata,
+    Column("id", BigInteger, primary_key=True, autoincrement=True),
+    Column("profile_id", BigInteger, nullable=False, index=True),
+    Column("email", String, nullable=False),
+    Column("name", String),
+    Column("active", Boolean, nullable=False, default=True),
+    Column("added_by", String),
+    Column("added_at", DateTime, nullable=False),
+    UniqueConstraint("profile_id", "email", name="uq_contact"),
+)
+
+report_schedules = Table(  # the weekly client report, per brand
+    "report_schedules", metadata,
+    Column("profile_id", BigInteger, primary_key=True),
+    Column("enabled", Boolean, nullable=False, default=False),
+    Column("weekday", Integer, nullable=False, default=0),  # 0 = Monday
+    Column("hour", Integer, nullable=False, default=9),
+    Column("updated_by", String),
+    Column("updated_at", DateTime, nullable=False),
+)
+
+outbox = Table(  # every client email AdPilot sends or tries to send
+    "outbox", metadata,
+    Column("id", BigInteger, primary_key=True, autoincrement=True),
+    Column("profile_id", BigInteger, nullable=False, index=True),
+    Column("kind", String, nullable=False),  # weekly_report | manual_report
+    Column("ref", String, unique=True),  # weekly_report:<pid>:<week start>, sent once
+    Column("recipients", JSON, nullable=False),
+    Column("subject", String, nullable=False),
+    Column("body", Text, nullable=False),
+    Column("attachments", JSON),  # file names only; the files are rebuilt on demand
+    Column("status", String, nullable=False),  # sent | queued (no mail server) | failed
+    Column("error", Text),
+    Column("created_at", DateTime, nullable=False),
+    Column("sent_at", DateTime),
+    Column("created_by", String, nullable=False),
+)
+
 LATER_COLUMNS = [("fact_target_daily", "top_is", "numeric(7,4)")]
 
 
