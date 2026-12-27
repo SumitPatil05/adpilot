@@ -103,11 +103,14 @@ def test_meet_source():
     assert ms[0].utterances == [("Neha Rao", "Let me know if Mirevo's spend crosses 40k today.")]
 
 
-def test_claude_reads_into_the_same_request():
+def test_claude_reads_into_the_same_request(monkeypatch):
     import json
     from types import SimpleNamespace
 
+    from adpilot.ai import gateway
     from adpilot.assistant.understand import claude_read
+    monkeypatch.setattr(gateway, "foreign_terms", lambda db, pid, text: [])  # no database here
+    monkeypatch.setattr(gateway, "_log", lambda *a, **k: None)
 
     class Stub:
         def __init__(self):
@@ -125,8 +128,9 @@ def test_claude_reads_into_the_same_request():
 
     st = Stub()
     r = claude_read(st, "claude-opus-5-5", "give the air fryer a quarter more budget over the "
-                    "weekend", datetime(2026, 12, 24, 11), ["Voltra", "Kelvora Kitchen"],
-                    {"KEL-AF1": ("Kelvora 4L air fryer", "Kelvora Kitchen")}, [])
+                    "weekend", datetime(2026, 12, 24, 11), ["Kelvora Kitchen"],
+                    {"KEL-AF1": ("Kelvora 4L air fryer", "Kelvora Kitchen")}, [],
+                    db=None, profile_id=3_100_000_002)
     assert (r.kind, r.brand, r.params["pct"], r.params["sku"]) == (
         "budget_change", "Kelvora Kitchen", 0.25, "KEL-AF1")
     assert r.until == "2026-12-28T00:00:00"
