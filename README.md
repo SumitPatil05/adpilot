@@ -177,6 +177,13 @@ of a change, alerts, AdPilot's recent changes, budget pace, share of voice. Chan
 undo. Every change passes the same hard limits as AdPilot's own, is in the audit log
 with the client's name, and can be reverted.
 
+## Keeping each brand's data to itself
+
+Each brand's rows are locked in the database (a Postgres login per brand with row-level
+security), every Claude call is for one brand only and is checked for other brands' data
+before it is sent, and brand users, brand-linked Teams chats and a brand-locked MCP connector
+all work inside one brand. Details and setup: [SECURITY.md](SECURITY.md).
+
 ## Connecting the real Amazon Ads API (Phase D)
 
 Run this on your own computer once Amazon has approved API access. Your secrets go only

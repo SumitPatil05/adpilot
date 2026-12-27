@@ -582,9 +582,24 @@ LATER_COLUMNS = [("fact_target_daily", "top_is", "numeric(7,4)"),
                  ("chat_messages", "delivered_at", "timestamp")]
 
 
+ai_calls = Table(  # every model call (adpilot.ai.gateway): no content, only the facts
+    "ai_calls", metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("at", DateTime, nullable=False, index=True),
+    Column("profile_id", BigInteger, index=True),  # the one brand the call was for
+    Column("purpose", String, nullable=False),
+    Column("model", String),
+    Column("request_bytes", Integer),
+    Column("status", String, nullable=False),  # sent | blocked: ...
+    Column("other_brands", Integer, nullable=False, default=0),
+)
+
+
 def create_all(engine: Engine) -> None:
     metadata.create_all(engine)
     from sqlalchemy import text
     with engine.begin() as cx:
         for table, col, typ in LATER_COLUMNS:
             cx.execute(text(f"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS {col} {typ}"))
+    from adpilot.store import isolation
+    isolation.apply(engine)  # brand row-level security, when the user may create roles

@@ -309,7 +309,9 @@ def sidebar(eng, accts, today) -> View:
         if USER is not None:
             accts = accts[[USER.sees(p) for p in accts["profile_id"]]]
         names = accts["name"].tolist()
-        opts = names if len(names) == 1 else ["All brands"] + names
+        viewer = USER is not None and USER.role == "viewer"
+        # a brand viewer works inside one brand at a time, on a brand-locked database session
+        opts = names if len(names) == 1 or viewer else ["All brands"] + names
         pick = st.selectbox("Brand", opts, help="All brands is the agency view")
         brand = None if pick == "All brands" else pick
         pids = (accts["profile_id"] if brand is None
@@ -339,7 +341,23 @@ def sidebar(eng, accts, today) -> View:
                 st.rerun()
         st.caption("Ranges end with the last complete day. Amazon conversions take up to "
                    "3 days to settle, so the latest days' sales still rise.")
+    if viewer:
+        eng = brand_engine(int(pids[0]))
+        accts = accts[accts["profile_id"] == int(pids[0])]
     return View(eng, accts, pids, brand, start, end, compare, periods[compare], today)
+
+
+@st.cache_resource
+def brand_engine(pid: int):
+    """A database session that can only see one brand's rows (adpilot.store.isolation).
+    If the database user can't create roles, sign-in refuses brand viewers instead."""
+    from adpilot.store import isolation
+    try:
+        return isolation.brand_engine(engine(), pid)
+    except isolation.IsolationUnavailable:
+        st.error("Brand sign-in needs brand isolation in the database. An admin can turn it "
+                 "on with `python -m adpilot.store.isolation setup`.")
+        st.stop()
 
 
 V: View | None = None  # set by main() before the page runs
@@ -1329,9 +1347,11 @@ def chat_tab(eng, pids, accts, brand):
     names = dict(zip(accts["profile_id"], accts["name"]))
     user = st.session_state.get("user_name") or "Team"
     agent = get_settings().agent_name
+    shown = list(names.values())  # examples name only brands this person can see
+    b1, b2 = shown[0].split()[0], shown[-1].split()[0]
     st.caption(f"{agent} is the AdPilot account executive on these brands. Give {agent} a "
-               "task the way you would a colleague (\"send me Voltra's pacing every evening "
-               "at 6\", \"pause the mixer grinder till Monday\", \"let me know if Mirevo's "
+               f"task the way you would a colleague (\"send me {b1}'s pacing every evening "
+               f"at 6\", \"pause ads for a product till Monday\", \"let me know if {b2}'s "
                "spend crosses ₹40k today\") or ask anything about the accounts. "
                f"{agent} also posts a morning plan, an end-of-day note, every change made "
                "and every alert.")
@@ -1384,7 +1404,7 @@ def chat_tab(eng, pids, accts, brand):
     helper = Assistant(eng, get_settings(), api=pipe.api, refresh=pipe.sync_entities)
     with side:
         tasks_panel(helper, pipe, pids, names)
-    q = st.chat_input(f"Message {agent}, e.g. 'Send me Kelvora's pacing every day at 6pm'")
+    q = st.chat_input(f"Message {agent}, e.g. 'Send me {b1}'s pacing every day at 6pm'")
     if q:
         pid = pids[0] if brand else None
         with st.spinner(f"{agent} is typing..."):

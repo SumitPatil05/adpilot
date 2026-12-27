@@ -12,6 +12,7 @@ Two modes, same tools and therefore the same figures:
 from __future__ import annotations
 
 import json
+import logging
 import re
 from dataclasses import dataclass, field
 from datetime import date, timedelta
@@ -22,6 +23,7 @@ from adpilot.ai.tools import METRICS, TOOL_SPECS, ToolError, Tools, run_tool
 from adpilot.config import Settings, get_settings
 
 MAX_TOOL_ROUNDS = 8
+log = logging.getLogger(__name__)
 
 
 @dataclass
@@ -70,18 +72,43 @@ class Analyst:
     def mode(self) -> str:
         return "claude" if (self.s.ai_enabled or self._client is not None) else "offline"
 
-    def ask(self, question: str, history: list[tuple[str, str]] | None = None) -> Answer:
+    def ask(self, question: str, history: list[tuple[str, str]] | None = None,
+            profile_id: int | None = None) -> Answer:
+        """Claude answers only questions about ONE brand (``profile_id``, or the one brand the
+        question names), with tools that can't see other brands. Anything else, and any call
+        the gateway blocks, is answered by the built-in analyst."""
         if self.mode == "claude":
-            return self._ask_claude(question, history or [])
+            pid = profile_id if profile_id is not None else self._one_brand(question)
+            if pid is not None:
+                from adpilot.ai.gateway import Blocked
+                try:
+                    return self._ask_claude(question, history or [], int(pid))
+                except Blocked as e:
+                    log.info("Claude call not sent (%s); answering offline", e)
         return self._ask_offline(question)
+
+    def _one_brand(self, q: str) -> int | None:
+        hits = [int(p) for p, n in zip(self.tools._acc["profile_id"], self.tools._acc["name"],
+                                       strict=True)
+                if re.search(r"(?<![a-z])" + re.escape(n.lower().split()[0]) + r"(?![a-z])",
+                             q.lower())]
+        return hits[0] if len(hits) == 1 else None
+
+    def _brand_tools(self, pid: int) -> Tools:
+        """Tools for one brand: on a brand-locked database session when isolation is set up,
+        and filtered to that brand either way."""
+        from adpilot.store import isolation
+        try:
+            return Tools(isolation.brand_engine(self.db, pid), only=pid)
+        except Exception as e:  # noqa: BLE001 - isolation not set up: filter in Python
+            log.warning("brand database session unavailable (%s); filtering in Python", e)
+            return Tools(self.db, only=pid)
 
     # ------------------------------------------------------------- Claude
     def _client_or_new(self):
         if self._client is None:
-            import anthropic
-            self._client = anthropic.Anthropic(
-                api_key=self.s.anthropic_api_key.get_secret_value()) \
-                if self.s.anthropic_api_key else anthropic.Anthropic()  # `ant auth login`
+            from adpilot.ai.gateway import new_client
+            self._client = new_client(self.s)  # API key, or the `ant auth login` profile
         return self._client
 
     def system_prompt(self) -> str:
@@ -98,8 +125,10 @@ class Analyst:
             "sentences, then the key figures. ACoS and TACoS are percentages; ROAS is a "
             "multiple. Keep answers short.")
 
-    def _ask_claude(self, question: str, history: list[tuple[str, str]]) -> Answer:
+    def _ask_claude(self, question: str, history: list[tuple[str, str]], pid: int) -> Answer:
+        from adpilot.ai import gateway
         client = self._client_or_new()
+        scoped = self._brand_tools(pid)
         tools = [{**t, "strict": True} for t in TOOL_SPECS]
         messages: list = []
         for q, a in history[-6:]:
@@ -107,7 +136,8 @@ class Analyst:
         messages.append({"role": "user", "content": question})
         calls: list[dict] = []
         for _ in range(MAX_TOOL_ROUNDS):
-            r = client.beta.messages.create(
+            r = gateway.call(
+                self.db, client, profile_id=pid, purpose="analyst",
                 model=self.s.ai_chat_model, max_tokens=16000,
                 system=self.system_prompt(), tools=tools, messages=messages,
                 output_config={"effort": "medium"},
@@ -123,7 +153,7 @@ class Analyst:
             results = []
             for u in uses:
                 try:
-                    out = run_tool(self.tools, u.name, dict(u.input))
+                    out = run_tool(scoped, u.name, dict(u.input))
                     results.append({"type": "tool_result", "tool_use_id": u.id,
                                     "content": json.dumps(out, default=str)})
                     calls.append({"name": u.name, "args": dict(u.input), "result": out})

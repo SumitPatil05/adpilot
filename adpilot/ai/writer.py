@@ -29,29 +29,29 @@ def keeps_numbers(original: str, rewrite: str) -> bool:
 
 
 class Writer:
-    def __init__(self, settings: Settings | None = None, client=None):
+    def __init__(self, settings: Settings | None = None, client=None, db=None):
+        """``db``: needed to send anything (the gateway checks and logs each call)."""
         self.s = settings or get_settings()
         self._client = client
+        self.db = db
 
     @property
     def enabled(self) -> bool:
-        return self.s.ai_enabled or self._client is not None
+        return (self.s.ai_enabled or self._client is not None) and self.db is not None
 
     def _client_or_new(self):
         if self._client is None:
-            import anthropic
-            self._client = anthropic.Anthropic(
-                api_key=self.s.anthropic_api_key.get_secret_value()) \
-                if self.s.anthropic_api_key else anthropic.Anthropic()  # `ant auth login`
+            from adpilot.ai.gateway import new_client
+            self._client = new_client(self.s)  # API key, or the `ant auth login` profile
         return self._client
 
-    def _json_call(self, system: str, payload: dict, schema: dict) -> dict | None:
-        r = self._client_or_new().beta.messages.create(
-            model=self.s.ai_model, max_tokens=16000, system=system,
-            messages=[{"role": "user", "content": json.dumps(payload, default=str)}],
-            output_config={"effort": "low", "format": {"type": "json_schema",
-                                                        "schema": schema}},
-            betas=["server-side-fallback-2026-07-01"], fallbacks="default")
+    def _json_call(self, system: str, payload: dict, schema: dict, profile_id: int,
+                   purpose: str = "writer") -> dict | None:
+        from adpilot.ai import gateway
+        try:
+            r = self._json_send(system, payload, schema, profile_id, purpose)
+        except gateway.Blocked:
+            return None
         if r.stop_reason == "refusal":
             return None
         text = next((b.text for b in r.content if b.type == "text"), "")
@@ -60,11 +60,27 @@ class Writer:
         except json.JSONDecodeError:
             return None
 
+    def _json_send(self, system, payload, schema, profile_id, purpose):
+        from adpilot.ai import gateway
+        return gateway.call(
+            self.db, self._client_or_new(), profile_id=profile_id, purpose=purpose,
+            model=self.s.ai_model, max_tokens=16000, system=system,
+            messages=[{"role": "user", "content": json.dumps(payload, default=str)}],
+            output_config={"effort": "low", "format": {"type": "json_schema",
+                                                        "schema": schema}},
+            betas=["server-side-fallback-2026-07-01"], fallbacks="default")
+
     def polish(self, decisions: list) -> int:
         """Rewrite explanations in plain English (Claude mode). Returns how many changed."""
         todo = [d for d in decisions if d.status == "proposed" and d.explanation]
         if not self.enabled or not todo:
             return 0
+        n = 0
+        for pid in sorted({d.profile_id for d in todo}):  # one brand per model call
+            n += self._polish_brand(pid, [d for d in todo if d.profile_id == pid])
+        return n
+
+    def _polish_brand(self, pid: int, todo: list) -> int:
         items = [{"id": i, "text": d.explanation} for i, d in enumerate(todo[:50])]
         out = self._json_call(
             "Rewrite each explanation of an automatic Amazon ads change so a brand manager "
@@ -75,7 +91,8 @@ class Writer:
             {"type": "object", "additionalProperties": False, "required": ["items"],
              "properties": {"items": {"type": "array", "items": {
                  "type": "object", "additionalProperties": False, "required": ["id", "text"],
-                 "properties": {"id": {"type": "integer"}, "text": {"type": "string"}}}}}})
+                 "properties": {"id": {"type": "integer"}, "text": {"type": "string"}}}}}},
+            pid, "explanations")
         n = 0
         for it in (out or {}).get("items", []):
             i = it.get("id")
@@ -97,7 +114,7 @@ class Writer:
                 "numbers given, exactly as written.",
                 {"facts": facts, "draft": text},
                 {"type": "object", "additionalProperties": False, "required": ["brief"],
-                 "properties": {"brief": {"type": "string"}}})
+                 "properties": {"brief": {"type": "string"}}}, profile_id, "morning brief")
             if out and keeps_numbers(_key_numbers(text), out.get("brief", "")):
                 text = out["brief"]
         return {"facts": facts, "text": text}

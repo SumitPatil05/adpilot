@@ -56,9 +56,14 @@ def _d(s) -> date:
 
 
 class Tools:
-    def __init__(self, db: Engine):
+    def __init__(self, db: Engine, only: int | None = None):
+        """``only``: a brand to stay inside. Pass a brand engine (store.isolation) as ``db``
+        too where possible: then the database itself refuses other brands' rows."""
         self.db = db
         self._acc = A.accounts(db)
+        self.only = only
+        if only is not None:
+            self._acc = self._acc[self._acc["profile_id"] == int(only)].reset_index(drop=True)
 
     # ------------------------------------------------------------ lookups
     def today(self) -> date:
@@ -95,7 +100,7 @@ class Tools:
                               .group_by(inv.c.profile_id, inv.c.sku)).all()
         df = pd.DataFrame(rows, columns=["profile_id", "sku", "product_name"])
         df["product_name"] = df["product_name"].fillna("")
-        return df
+        return df[df["profile_id"].isin(self._acc["profile_id"])].reset_index(drop=True)
 
     def resolve_sku(self, sku: str | None) -> tuple[str, int] | None:
         if not sku:

@@ -185,7 +185,7 @@ class TeamChat:
         if now.hour < BRIEF_HOUR:
             return []
         from adpilot.ai.writer import Writer
-        w = self._writer or Writer(self.s)
+        w = self._writer or Writer(self.s, db=self.db)
         day = now.date() - timedelta(days=1)
         with self.db.connect() as cx:
             pids = [r[0] for r in cx.execute(select(S.accounts.c.profile_id))]
@@ -219,7 +219,7 @@ class TeamChat:
         if brand and brand.lower() not in question.lower():
             q = f"{question} (brand: {brand})"
         try:
-            text = an.ask(q, history).text
+            text = an.ask(q, history, profile_id).text
         except Exception as e:  # noqa: BLE001 - the chat must answer something
             text = f"Sorry, I couldn't answer that: {e}"
         self.post(now, profile_id, "adpilot", "answer", text)

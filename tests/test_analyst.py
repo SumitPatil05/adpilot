@@ -191,7 +191,7 @@ def test_claude_tool_loop_wiring(db):
         "2026-12-11", "2026-12-17", "Voltra")["acos"]
 
 
-def test_rewrites_that_change_a_number_are_rejected():
+def test_rewrites_that_change_a_number_are_rejected(db):
     from adpilot.ai.writer import Writer, keeps_numbers
     from adpilot.engine.decisions import Decision
     orig = "Lowering the bid for tws earbuds from ₹16.30 to ₹13.04 (-20%): ACoS 41%."
@@ -208,9 +208,9 @@ def test_rewrites_that_change_a_number_are_rejected():
             items = [{"id": i, "text": t} for i, t in enumerate(self.texts)]
             return SimpleNamespace(stop_reason="end_turn", content=[
                 SimpleNamespace(type="text", text=json.dumps({"items": items}))])
-    ds = [Decision(1, "bids", "keyword", str(i), "set_bid", "t", explanation=orig)
+    ds = [Decision(3100000001, "bids", "keyword", str(i), "set_bid", "t", explanation=orig)
           for i in range(2)]
-    w = Writer(Settings(_env_file=None), client=Fake([
+    w = Writer(Settings(_env_file=None), db=db, client=Fake([
         "Bid on tws earbuds cut ₹16.30 → ₹13.04 (-20%) because ACoS was 41%.",
         "Bid on tws earbuds cut to about ₹13 because ACoS was high."]))
     assert w.polish(ds) == 1

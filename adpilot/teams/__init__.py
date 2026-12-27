@@ -25,6 +25,16 @@ from sqlalchemy.engine import Engine
 from adpilot.store import schema as S
 
 PREFIX = "teams:"
+HELD = "I can't share that in this chat."
+
+
+def safe_for(db: Engine, profile_id: int | None, text: str) -> bool:
+    """A chat linked to one brand (often with the client in it) never gets another brand's
+    name, products or campaigns. Unlinked chats are the agency's own."""
+    if profile_id is None:
+        return True
+    from adpilot.ai.gateway import foreign_terms
+    return not foreign_terms(db, int(profile_id), text)
 
 
 def conv_id(teams_conversation_id: str) -> str:
@@ -106,6 +116,8 @@ def on_message(assistant, now: datetime, teams_conversation_id: str, user_name: 
                                  profile_id=info["profile_id"], source="teams",
                                  source_ref=message_id)
     mark_sent_after(db, conv, before, now)  # the reply goes back in this same turn
+    if not safe_for(db, info["profile_id"], reply):
+        return HELD
     return reply
 
 
@@ -113,12 +125,19 @@ def outbox(db: Engine, limit: int = 50) -> list[dict]:
     """AdPilot's messages for Teams chats that have not gone out yet, oldest first."""
     m, c = S.chat_messages, S.conversations
     with db.connect() as cx:
-        rows = cx.execute(select(m.c.id, m.c.conversation, m.c.text, c.c.service_url).join(
+        rows = cx.execute(select(m.c.id, m.c.conversation, m.c.text, c.c.service_url,
+                                 c.c.profile_id).join(
             c, c.c.id == m.c.conversation).where(and_(
                 m.c.conversation.like(PREFIX + "%"), m.c.author == "adpilot",
                 m.c.delivered_at.is_(None))).order_by(m.c.id).limit(limit)).all()
-    return [{"id": r[0], "conversation": r[1], "teams_id": r[1][len(PREFIX):],
-             "text": r[2], "service_url": r[3]} for r in rows]
+    out = []
+    for r in rows:
+        if not safe_for(db, r[4], r[2]):  # held back for good: marked as handled, not sent
+            mark_sent(db, r[0], datetime.now())
+            continue
+        out.append({"id": r[0], "conversation": r[1], "teams_id": r[1][len(PREFIX):],
+                    "text": r[2], "service_url": r[3]})
+    return out
 
 
 def mark_sent(db: Engine, message_id: int, now: datetime) -> None:

@@ -144,22 +144,26 @@ class Assistant:
             return dict(cx.execute(select(S.tasks).where(S.tasks.c.id == task_id)).one()._mapping)
 
     # ------------------------------------------------------------- reading
-    def read(self, text: str, now: datetime, history: list[str] | None = None) -> Request:
-        if self.s.ai_enabled:
+    def read(self, text: str, now: datetime, history: list[str] | None = None,
+             profile_id: int | None = None) -> Request:
+        """The built-in reader always reads first. Claude reads too (when switched on) only
+        for a message about ONE brand: the chat's linked brand, or the one brand the message
+        names. Claude then sees that brand's name and products only, never another's."""
+        offline = self._reader().read(text, now)
+        brands = self._brands()
+        pid = profile_id if profile_id is not None else brands.get(offline.brand)
+        if (self.s.ai_enabled or self._claude is not None) and pid is not None:
+            from adpilot.ai import gateway
+            name = next((n for n, p in brands.items() if p == int(pid)), None)
+            prods = {k: v for k, v in self._products().items() if v[1] == name}
             try:
-                client = self._claude
-                if client is None:
-                    import anthropic
-                    key = self.s.anthropic_api_key
-                    client = anthropic.Anthropic(api_key=key.get_secret_value()) if key \
-                        else anthropic.Anthropic()
-                    self._claude = client
-                return claude_read(client, self.s.ai_chat_model, text, now,
-                                   list(self._brands()), self._products(), history or [])
-            except Exception as e:  # noqa: BLE001 - fall back to the offline reader
-                log.warning("Claude could not read the message, using the offline reader: %s",
-                            e)
-        return self._reader().read(text, now)
+                client = self._claude or gateway.new_client(self.s)
+                self._claude = client
+                return claude_read(client, self.s.ai_chat_model, text, now, [name], prods,
+                                   history or [], db=self.db, profile_id=int(pid))
+            except Exception as e:  # noqa: BLE001 - blocked or failed: the built-in reader
+                log.info("Claude did not read this message (%s); using the built-in reader", e)
+        return offline
 
     # ------------------------------------------------------------- the inbox
     def handle(self, now: datetime, user: str, text: str, conversation: str | None = None,
@@ -198,7 +202,7 @@ class Assistant:
 
     def _handle(self, now, user, text, conversation, profile_id, source, source_ref):
         history = []
-        req = self.read(text, now, history)
+        req = self.read(text, now, history, profile_id)
         pending = self._pending(user, conversation, now) if source != "meeting" else None
         if pending and req.kind in ("question", "smalltalk") or (
                 pending and req.kind == pending["kind"] and not req.brand and
@@ -228,7 +232,7 @@ class Assistant:
             brand = req.brand or self._brand_of(profile_id)
             q = text if not brand or brand.lower().split()[0] in text.lower() else \
                 f"{text} (brand: {brand})"
-            return self._analyst_().ask(q, []).text, None
+            return self._analyst_().ask(q, [], self._brands().get(brand)).text, None
         if not req.brand and profile_id:
             req.brand = self._brand_of(profile_id)
             req.missing = [m for m in req.missing if m != "brand"]

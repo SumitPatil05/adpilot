@@ -38,10 +38,19 @@ def _writes_on() -> bool:
 
 
 def create_server(db: Engine, api=None, refresh=None, client: str = "MCP client",
-                  writes: bool | None = None, now=None) -> MCPServer:
+                  writes: bool | None = None, now=None, brand: int | None = None) -> MCPServer:
     """``api``/``refresh``: the Amazon client and entity refresh used for writes.
-    ``now``: a callable giving account-local time (the simulator's clock in mock mode)."""
+    ``now``: a callable giving account-local time (the simulator's clock in mock mode).
+    ``brand``: lock the server to one brand (profile id): reads go through a brand-locked
+    database session, and changes or undos for any other brand are refused."""
     from adpilot.ai.tools import Tools
+    read_db = db
+    if brand is not None:
+        from adpilot.store import isolation
+        try:
+            read_db = isolation.brand_engine(db, brand)
+        except isolation.IsolationUnavailable:
+            read_db = db  # filtered in Python below (Tools only=brand)
     writes = _writes_on() if writes is None else writes
     actor = f"MCP: {client}"
     if now is None:
@@ -51,7 +60,11 @@ def create_server(db: Engine, api=None, refresh=None, client: str = "MCP client"
     srv = MCPServer("AdPilot", instructions=INSTRUCTIONS, version="0.1")
 
     def tools() -> Tools:
-        return Tools(db)
+        return Tools(read_db, only=brand)
+
+    def own(pid: int) -> None:
+        if brand is not None and int(pid) != int(brand):
+            raise ToolError("this connector is limited to one brand")
 
     def pid_of(brand: str) -> int:
         pids = tools().brands(brand)
@@ -122,7 +135,7 @@ def create_server(db: Engine, api=None, refresh=None, client: str = "MCP client"
         if kind not in ("keyword", "target", "campaign"):
             raise ToolError("kind must be keyword, target or campaign")
         e = S.entities
-        with db.connect() as cx:
+        with read_db.connect() as cx:
             rows = cx.execute(select(e.c.entity_id, e.c.name, e.c.campaign_id, e.c.ad_group_id,
                                      e.c.state, e.c.bid, e.c.budget).where(and_(
                 e.c.profile_id == pid, e.c.entity_type == kind, e.c.state != "ARCHIVED",
@@ -200,6 +213,12 @@ def create_server(db: Engine, api=None, refresh=None, client: str = "MCP client"
         from adpilot.execute.executor import Executor
         if api is None:
             raise ToolError("this AdPilot server has no Amazon connection for changes")
+        with db.connect() as cx:
+            who = cx.execute(select(S.audit_log.c.profile_id).where(
+                S.audit_log.c.id == int(audit_id))).scalar()
+        if who is None:
+            raise ToolError(f"no change with audit_id {audit_id}")
+        own(who)
         o = Executor(db, api, refresh=refresh).revert(int(audit_id), clock(),
                                                       actor=f"user:{actor}")
         return {"status": o.status, "reason": o.reason, "audit_id": o.audit_id}
@@ -212,11 +231,21 @@ def main(argv=None):
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--client", default="MCP client",
                    help="name recorded as the actor on every change")
+    p.add_argument("--brand", default=os.getenv("ADPILOT_MCP_BRAND"),
+                   help="limit the connector to this one brand (name), e.g. for a client's "
+                        "own agent")
     a = p.parse_args(argv)
+    from adpilot.ai.tools import Tools
     from adpilot.pipeline import worker
     pipe, clock = worker.build()
+    pid = None
+    if a.brand:
+        pids = Tools(pipe.db).brands(a.brand)
+        if len(pids) != 1:
+            raise SystemExit(f"--brand must name exactly one brand (got {a.brand!r})")
+        pid = pids[0]
     srv = create_server(pipe.db, pipe.api, pipe.sync_entities, a.client,
-                        now=clock.now if clock else None)
+                        now=clock.now if clock else None, brand=pid)
     srv.run("stdio")
 
 

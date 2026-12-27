@@ -319,8 +319,11 @@ class Reader:
 
 
 def claude_read(client, model: str, text: str, now: datetime, brands: list[str],
-                products: dict[str, tuple[str, str]], history: list[str]) -> Request:
-    """Claude reads the message into a Request, using structured output."""
+                products: dict[str, tuple[str, str]], history: list[str], *, db,
+                profile_id: int) -> Request:
+    """Claude reads the message into a Request, using structured output. ``brands`` and
+    ``products`` are one brand's only; the call goes through adpilot.ai.gateway."""
+    from adpilot.ai import gateway
     schema = {
         "type": "object", "additionalProperties": False,
         "required": ["kind", "brand", "sku", "report", "metric", "value", "pct", "amount",
@@ -361,7 +364,8 @@ def claude_read(client, model: str, text: str, now: datetime, brands: list[str],
         f"{now:%A %Y-%m-%d %H:%M} (India).")
     msgs = [{"role": "user", "content": "\n".join(
         [*(f"Earlier: {h}" for h in history[-6:]), f"Message: {text}"])}]
-    resp = client.beta.messages.create(
+    resp = gateway.call(
+        db, client, profile_id=profile_id, purpose="read request",
         model=model, max_tokens=4000, system=system, messages=msgs,
         output_config={"effort": "low", "format": {"type": "json_schema", "schema": schema}},
         betas=["server-side-fallback-2026-07-01"], fallbacks="default")
